@@ -32,6 +32,6 @@ CREATE TABLE IF NOT EXISTS oauth_flow (
 );
 CREATE TABLE IF NOT EXISTS rate_limit (
     key TEXT PRIMARY KEY,
-    window BIGINT NOT NULL,
+    "window" BIGINT NOT NULL,
     requests INTEGER NOT NULL
 );

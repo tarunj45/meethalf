@@ -91,14 +91,14 @@ def upgrade_guest(conn, request, account_id):
 def allow(key, limit, seconds):
     present = now()
     with connect(write=True) as conn:
-        row = execute(conn, "SELECT window,requests FROM rate_limit WHERE key=?", (key,)).fetchone()
+        row = execute(conn, 'SELECT "window",requests FROM rate_limit WHERE key=?', (key,)).fetchone()
         if row and present-row[0] < seconds:
             if row[1] >= limit:
                 raise HTTPException(429, "Too many requests. Try again later.")
             execute(conn, "UPDATE rate_limit SET requests=requests+1 WHERE key=?", (key,))
         else:
-            execute(conn, "DELETE FROM rate_limit WHERE window<?", (present-86400,))
-            execute(conn, "INSERT INTO rate_limit VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET window=excluded.window,requests=1", (key, present))
+            execute(conn, 'DELETE FROM rate_limit WHERE "window"<?', (present-86400,))
+            execute(conn, 'INSERT INTO rate_limit VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET "window"=excluded."window",requests=1', (key, present))
 
 
 def mailbox(email, code):
