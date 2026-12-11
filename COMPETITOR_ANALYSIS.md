@@ -1,0 +1,10 @@
+# Competitor analysis · 11 December 2026
+
+| Product | Workflow, count and modes | Collaboration and privacy | Pricing and opportunity |
+| --- | --- | --- | --- |
+| [MeetWays](https://www.meetways.com/) | Two origins, travel-mode input and nearby businesses. FAQ describes Google driving directions and a route halfway point. | Share a map by link. Session-level origin privacy and voting were not established from public material. | Public calculator; no fee was shown in the reviewed flow. Simple entry is a strength. Group-level trade-offs are MeetHalf’s opportunity. |
+| [Whatshalfway](https://www.whatshalfway.com/) | Two or more places, time or distance halfway, and venue discovery. Public copy does not establish an upper limit or per-person mode support. | Multi-person planning is advertised. Private origin submission and synchronized voting were not verified. | Public calculator; paid terms were not verified. An accessible breakdown of each person’s journey would add value. |
+| [GeoMidpoint](https://geomidpoint.com/meet/) | Group coordinate midpoint. The current notice says place search is unavailable. The help page describes route halfway for two addresses. | Individual inputs are entered into one view. Room collaboration and privacy controls were not verified. | Public calculator; no fee shown. Geographic calculation is a useful baseline. |
+| [Google Maps](https://support.google.com/maps/answer/7101463?hl=en) | Navigation, route sharing and multiple destinations on supported flows. Participant-origin fairness is a separate optimization problem. | Route links are useful for handoff. The directions workflow reviewed does not collect group constraints or votes. | Consumer UI and paid developer APIs are distinct. Integrate navigation links alongside provider-independent rankings. |
+
+Sources checked include [MeetWays FAQ](https://www.meetways.com/faq), [Whatshalfway About](https://www.whatshalfway.com/about) and [GeoMidpoint Help](https://geomidpoint.com/meet/help.html).
