@@ -18,7 +18,9 @@ def connect(write=False):
         raise RuntimeError("Set DATABASE_URL to the Supabase PostgreSQL connection string.")
     if POSTGRES:
         import psycopg
-        with psycopg.connect(DATABASE, prepare_threshold=None, connect_timeout=5) as conn:
+        password = os.getenv("DATABASE_PASSWORD")
+        password_options = {"password": password} if password else {}
+        with psycopg.connect(DATABASE, prepare_threshold=None, connect_timeout=5, **password_options) as conn:
             if write:
                 conn.execute("SELECT pg_advisory_xact_lock(804618208971)")
             yield conn

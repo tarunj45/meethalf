@@ -30,6 +30,10 @@ OTP_SECRET = SECRET.encode() if SECRET else secrets.token_bytes(32)
 GOOGLE_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "").rstrip("/")
+if not PUBLIC_ORIGIN and os.getenv("VERCEL_ENV") == "production":
+    vercel_domain = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "")
+    if vercel_domain:
+        PUBLIC_ORIGIN = "https://" + vercel_domain
 if PRODUCTION and not PUBLIC_ORIGIN.startswith("https://"):
     raise RuntimeError("Set PUBLIC_ORIGIN to the public HTTPS origin in production")
 
