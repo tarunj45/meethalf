@@ -2,7 +2,7 @@
 
 ## Permanent deployment preparation
 
-GitHub now has a private `tarunj45/meethalf` repository. The current release uses one Vercel FastAPI project for the web client, API, and WebSockets, with Supabase as the production database. The Vercel account can see the GitHub repository. The Supabase MeetHalf Free organization is created. The project form requires a database password. The GitHub push requires authorization for this repository, including permission to write its checked-in workflow file.
+GitHub has the pushed `main` branch in the private `tarunj45/meethalf` repository. The current release uses one Vercel FastAPI project for the web client, API, and WebSockets, with Supabase as the production database. The Vercel account can see the GitHub repository. The Supabase MeetHalf Free organization is created. The project form requires a database password.
 
 FastAPI startup on Vercel skips migrations and background maintenance. Apply the migrations before deployment. A protected daily cron invokes cleanup. The HeiGIT openrouteservice adapter supports driving, walking, and cycling when an API key is configured. Both account-backed deployment and a live route call require the associated credentials.
 
