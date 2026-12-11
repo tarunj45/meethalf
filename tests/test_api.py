@@ -1,0 +1,148 @@
+"""Exercise the ASGI application in-process, including persistence and session boundaries."""
+import asyncio
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from meethalf import auth, storage
+from fastapi import HTTPException
+
+from meethalf.app import app, redeem_socket_ticket
+
+
+class Client:
+    def __init__(self):
+        self.cookies = {}
+
+    def call(self, method, url, payload=None, headers=()):
+        async def invoke():
+            path, _, query = url.partition('?')
+            body = json.dumps(payload).encode() if payload is not None else b''
+            outgoing = []
+            base = [(b'host', b'test'), (b'content-type',b'application/json')]
+            base += [(b'cookie', ('; '.join(k+'='+v for k,v in self.cookies.items())).encode())]
+
+            async def receive():
+                return {"type":"http.request", "body":body, "more_body":False}
+
+            async def send(message):
+                outgoing.append(message)
+
+            await app({"type":"http","method":method,"path":path,"root_path":"",
+                       "query_string":query.encode(),"scheme":"http","headers":base+list(headers),
+                       "http_version":"1.1","client":("127.0.0.1",1234),"server":("test",80)},receive,send)
+            start=outgoing[0]
+            for key,value in start["headers"]:
+                if key == b'set-cookie':
+                    label,content=value.decode().split(';',1)[0].split('=',1)
+                    self.cookies[label]=content
+            result=b''.join(item.get('body',b'') for item in outgoing)
+            if any(k==b'content-type' and b'json' in v for k,v in start["headers"]):
+                result=json.loads(result)
+            return start["status"],result
+        return asyncio.run(invoke())
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.folder=tempfile.TemporaryDirectory()
+        self.database=patch.object(storage,"DATABASE",str(Path(self.folder.name)/"tests.sqlite3"))
+        self.sqlite=patch.object(storage,"POSTGRES",False)
+        self.database.start()
+        self.sqlite.start()
+        self.addCleanup(self.folder.cleanup)
+        self.addCleanup(self.sqlite.stop)
+        self.addCleanup(self.database.stop)
+        storage.migrate()
+        self.host, self.guest = Client(), Client()
+
+    def create(self):
+        code,room=self.host.call("POST","/api/v1/rooms",{"name":"Host","title":"Group coffee"})
+        self.assertEqual(code,201)
+        return room,"/api/v1/rooms/"+room["id"]
+
+    def test_live_room_flow_and_privacy(self):
+        room,url=self.create()
+        self.assertEqual(self.guest.call("GET",url)[0],404)
+        self.assertEqual(self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":"A"*43})[0],410)
+        self.assertEqual(self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})[0],200)
+        self.assertEqual(self.host.call("GET",url)[1]["version"],2)
+        self.assertEqual(self.guest.call("POST",url+"/recommendations",{})[0],403)
+        self.assertEqual(self.host.call("PATCH",url+"/participants/me",{"point":[100,75],"consent":True})[0],422)
+        self.assertEqual(self.host.call("PATCH",url+"/participants/me",{"point":[26.91,75.79]})[0],422)
+        self.assertEqual(self.host.call("PATCH",url+"/participants/me",{"point":[26.9124,75.7873],"consent":True})[0],200)
+        self.assertEqual(self.guest.call("PATCH",url+"/participants/me",{"point":[26.9005,75.8001],"mode":"cycle","consent":True})[0],200)
+        self.assertIsNone(self.host.call("GET",url)[1]["participants"][1]["point"])
+        self.assertIsNone(self.guest.call("GET",url)[1]["participants"][0]["point"])
+        self.assertEqual(self.host.call("POST",url+"/venues",{"name":"Coffee","point":[26.91,75.795]})[0],200)
+        status,result=self.host.call("POST",url+"/recommendations",{"preset":"balanced"})
+        self.assertEqual(status,200)
+        candidate=result["results"]["candidates"][0]["id"]
+        self.assertEqual(self.guest.call("POST",url+"/votes",{"candidate":"missing"})[0],422)
+        self.assertEqual(self.guest.call("POST",url+"/votes",{"candidate":candidate})[0],200)
+        self.assertEqual(self.guest.call("POST",url+"/votes",{"candidate":candidate})[0],200)
+        self.assertEqual(len(self.host.call("GET",url)[1]["votes"]),1)
+        when=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()
+        self.assertEqual(self.guest.call("POST",url+"/finalize",{"when":when})[0],403)
+        code,result=self.host.call("POST",url+"/finalize",{"when":when})
+        self.assertEqual(code,200)
+        self.assertNotIn("departures",result["final"])
+        self.assertTrue(result["final"]["departure"])
+        self.assertFalse(any(p["hasOrigin"] for p in result["participants"]))
+        code, calendar=self.guest.call("GET",url+"/calendar")
+        self.assertEqual(code,200)
+        self.assertIn(b'BEGIN:VEVENT',calendar)
+        self.assertNotIn(b'26.9005',calendar)
+        self.assertNotIn(room["invite"].encode(),calendar)
+        self.assertEqual(self.guest.call("POST","/api/v1/auth/logout",{})[0],200)
+        self.assertEqual(self.guest.call("GET",url)[0],404)
+
+    def test_otp_attempts_replay_and_guest_upgrade(self):
+        room,url=self.create()
+        first={"email":"host@example.org"}
+        with patch.object(auth,"mailbox") as send, patch.object(auth.secrets,"randbelow",return_value=543210):
+            self.assertEqual(self.host.call("POST","/api/v1/auth/otp",first)[0],202)
+            send.assert_called_once_with(first["email"],"543210")
+            self.assertEqual(self.host.call("POST","/api/v1/auth/otp",first)[0],429)
+            self.assertEqual(self.host.call("POST","/api/v1/auth/verify",first|{"code":"000000"})[0],400)
+            self.assertEqual(self.host.call("POST","/api/v1/auth/verify",first|{"code":"543210"})[0],200)
+            self.assertTrue(self.host.call("GET",url)[1]["isHost"])
+            self.assertEqual(self.guest.call("POST","/api/v1/auth/verify",first|{"code":"543210"})[0],400)
+            second={"email":"second@example.org"}
+            self.assertEqual(self.guest.call("POST","/api/v1/auth/otp",second)[0],202)
+            for _ in range(5):
+                self.assertEqual(self.guest.call("POST","/api/v1/auth/verify",second|{"code":"999999"})[0],400)
+            self.assertEqual(self.guest.call("POST","/api/v1/auth/verify",second|{"code":"543210"})[0],400)
+
+    def test_origin_invite_rotation_and_expiration(self):
+        room,url=self.create()
+        code,_=self.host.call("POST",url+"/invite",{},[(b'origin',b'https://example.org')])
+        self.assertEqual(code,403)
+        code,new=self.host.call("POST",url+"/invite",{})
+        self.assertEqual(code,200)
+        self.assertNotEqual(room["invite"],new["invite"])
+        self.assertEqual(self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})[0],410)
+        with storage.connect(write=True) as conn:
+            saved=storage.get_room(conn,room["id"])
+            saved["expires"]=auth.now()-1
+            storage.write_room(conn,saved)
+        self.assertEqual(self.host.call("GET",url)[0],410)
+
+    def test_split_socket_ticket_requires_membership_and_expires(self):
+        room,url=self.create()
+        self.assertEqual(self.guest.call("POST",url+"/socket-ticket",{})[0],404)
+        _, result=self.host.call("POST",url+"/socket-ticket",{})
+        ticket=result["ticket"]
+        with self.assertRaises(HTTPException):
+            redeem_socket_ticket("another-room",ticket)
+        session=redeem_socket_ticket(room["id"],ticket)
+        self.assertEqual(session,auth.digest(self.host.cookies[auth.COOKIE]))
+        with self.assertRaises(HTTPException):
+            redeem_socket_ticket(room["id"],ticket)
+        _, next_ticket=self.host.call("POST",url+"/socket-ticket",{})
+        self.host.call("POST","/api/v1/auth/logout",{})
+        with self.assertRaises(HTTPException):
+            redeem_socket_ticket(room["id"],next_ticket["ticket"])

@@ -1,0 +1,52 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      APP_ENV: development
+      PUBLIC_ORIGIN: http://localhost:8000
+      SESSION_SECRET: compose-local-development-key-use-production-secret-elsewhere
+      DATABASE_URL: postgresql://meethalf:local-development@db:5432/meethalf
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_TLS: 0
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      VALHALLA_URL: ${VALHALLA_URL:-}
+      ROUTING_CLIENT_ID: ${ROUTING_CLIENT_ID:-meethalf-local-development}
+      OVERPASS_URL: ${OVERPASS_URL:-}
+      GEOCODER_URL: ${GEOCODER_URL:-}
+      PROVIDER_USER_AGENT: ${PROVIDER_USER_AGENT:-MeetHalf-local}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/ready', timeout=2)"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+  db:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_DB: meethalf
+      POSTGRES_USER: meethalf
+      POSTGRES_PASSWORD: local-development
+    volumes:
+      - postgis:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meethalf -d meethalf"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  mailpit:
+    image: axllent/mailpit:v1.35.0
+    ports:
+      - "127.0.0.1:8025:8025"
+  redis:
+    image: redis:7-alpine
+    profiles: ["optional-cache"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+volumes:
+  postgis:

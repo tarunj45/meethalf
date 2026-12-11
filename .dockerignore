@@ -1,0 +1,10 @@
+.git
+.venv
+node_modules
+.vercel
+web/assets/vendor
+test-results
+playwright-report
+*.sqlite*
+.env
+**/__pycache__

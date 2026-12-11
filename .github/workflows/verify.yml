@@ -1,0 +1,49 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgis:
+        image: postgis/postgis:17-3.5
+        env:
+          POSTGRES_DB: meethalf
+          POSTGRES_USER: meethalf
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U meethalf" --health-interval 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: python -m pip install -r requirements.txt coverage pip-audit
+      - run: python -m pip_audit -r requirements.txt
+      - run: python -m coverage run --source=meethalf -m unittest discover -s tests
+      - run: python -m coverage report
+      - run: python -m meethalf.storage
+        env:
+          DATABASE_URL: postgresql://meethalf:ci-only@localhost:5432/meethalf
+      - run: npm ci
+      - run: npm run build:map
+      - run: npm run build:vercel
+        env:
+          MEETHALF_BACKEND_ORIGIN: https://backend.example.com
+      - run: npm audit --audit-level=high
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - run: docker build .
+      - name: Scan tracked history for secrets
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 git --redact /repo

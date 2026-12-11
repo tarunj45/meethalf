@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite*
+node_modules/
+.vercel/
+web/assets/vendor/
+playwright-report/
+test-results/
+.coverage
+.pytest_cache/
+.DS_Store

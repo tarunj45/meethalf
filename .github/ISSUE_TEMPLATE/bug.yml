@@ -1,0 +1,16 @@
+name: Bug report
+description: Report a reproducible behavior using simulated data
+body:
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened?
+      description: Remove exact locations, invitations, email addresses and codes.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior and steps to reproduce
+    validations:
+      required: true

@@ -1,0 +1,66 @@
+{
+  "seed": 1729,
+  "runs": 60,
+  "python": "3.13.3",
+  "system": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "dataset": "Jaipur-shaped synthetic fixture",
+  "scaling": [
+    {
+      "participants": 2,
+      "p50_ms": 1.0154500050703064,
+      "p95_ms": 2.0695749997685198,
+      "candidates": 6
+    },
+    {
+      "participants": 4,
+      "p50_ms": 1.5720000010333024,
+      "p95_ms": 2.9523600023821928,
+      "candidates": 6
+    },
+    {
+      "participants": 8,
+      "p50_ms": 3.542750004271511,
+      "p95_ms": 5.402909995609662,
+      "candidates": 6
+    },
+    {
+      "participants": 16,
+      "p50_ms": 5.459500003780704,
+      "p95_ms": 7.442124999215594,
+      "candidates": 6
+    },
+    {
+      "participants": 32,
+      "p50_ms": 10.791900000185706,
+      "p95_ms": 13.892819999455241,
+      "candidates": 6
+    }
+  ],
+  "search": {
+    "Dijkstra": {
+      "aggregate_ms": 9.6726000047056
+    },
+    "A*": {
+      "aggregate_ms": 7.565400010207668
+    }
+  },
+  "comparison": {
+    "fairmeet": {
+      "name": "The Junction Caf\u00e9",
+      "maximum": 18.519210612520382,
+      "total": 35.64467286311617,
+      "mean": 8.911168215779043,
+      "spread": 15.893794311291973,
+      "stddev": 6.0762233422086345
+    },
+    "geographic": {
+      "name": "The Junction Caf\u00e9",
+      "maximum": 18.519210612520382,
+      "total": 35.64467286311617,
+      "mean": 8.911168215779043,
+      "spread": 15.893794311291973,
+      "stddev": 6.0762233422086345
+    }
+  }
+}
