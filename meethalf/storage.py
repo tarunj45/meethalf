@@ -8,14 +8,17 @@ from pathlib import Path
 
 DATABASE = os.getenv("DATABASE_URL", "meethalf.sqlite3")
 POSTGRES = DATABASE.startswith(("postgresql://", "postgres://"))
+VERCEL = os.getenv("VERCEL") == "1"
 MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 
 @contextmanager
 def connect(write=False):
+    if VERCEL and not POSTGRES:
+        raise RuntimeError("Set DATABASE_URL to the Supabase PostgreSQL connection string.")
     if POSTGRES:
         import psycopg
-        with psycopg.connect(DATABASE) as conn:
+        with psycopg.connect(DATABASE, prepare_threshold=None, connect_timeout=5) as conn:
             if write:
                 conn.execute("SELECT pg_advisory_xact_lock(804618208971)")
             yield conn
@@ -40,7 +43,7 @@ def execute(conn, sql, params=()):
 def migrate():
     with connect(write=True) as conn:
         portable = ("001_initial.sql", "003_socket_tickets.sql")
-        for file in portable + (("002_postgis.sql",) if POSTGRES else ()):
+        for file in portable + (("002_postgis.sql", "004_lock_down_data_api.sql") if POSTGRES else ()):
             for statement in (MIGRATIONS / file).read_text(encoding="utf-8").split(";"):
                 if statement.strip():
                     execute(conn, statement)

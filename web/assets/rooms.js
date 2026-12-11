@@ -227,7 +227,15 @@ export async function roomPage(id, tab) {
   const invalidate=event=>{
     try { if (JSON.parse(event.data).version > room.version) fetchRoom(); } catch {}
   };
-  let socket, stream, heartbeat, polling;
+  let socket, stream, heartbeat, polling, reconnect, reconnectDelay=1000;
+  function retrySocket() {
+    if (!active || reconnect) return;
+    reconnect=setTimeout(()=>{
+      reconnect=null;
+      connectSocket();
+    },reconnectDelay);
+    reconnectDelay=Math.min(reconnectDelay*2,30000);
+  }
   function usePolling() {
     if (!active || polling) return;
     connection.textContent='Live · periodic refresh';
@@ -250,16 +258,24 @@ export async function roomPage(id, tab) {
       const ticket = backendOrigin ? (await api(path+'/socket-ticket',{})).ticket : null;
       if (!active) return;
       socket=ticket ? new WebSocket(address,['meethalf-room',ticket]) : new WebSocket(address);
-      socket.onopen=()=>{connection.textContent='Live · WebSocket'; heartbeat=setInterval(()=>{if(socket.readyState===1)socket.send('ping');},15000);};
+      socket.onopen=()=>{
+        reconnectDelay=1000;
+        clearInterval(polling);
+        polling=null;
+        stream?.close();
+        stream=null;
+        connection.textContent='Live · WebSocket';
+        heartbeat=setInterval(()=>{if(socket.readyState===1)socket.send('ping');},15000);
+      };
       socket.onmessage=invalidate;
-      socket.onclose=()=>{clearInterval(heartbeat);useStream();};
+      socket.onclose=()=>{clearInterval(heartbeat);useStream();retrySocket();};
       socket.onerror=useStream;
-    } catch { useStream(); }
+    } catch { useStream(); retrySocket(); }
   }
   connectSocket();
   const themeWatcher=new MutationObserver(()=>street?.syncTheme());
   themeWatcher.observe(document.documentElement,{attributeFilter:['data-theme']});
-  addEventListener('pagehide',()=>{active=false;clearInterval(heartbeat);clearInterval(polling);socket?.close();stream?.close();street?.close();themeWatcher.disconnect();},{once:true});
+  addEventListener('pagehide',()=>{active=false;clearInterval(heartbeat);clearInterval(polling);clearTimeout(reconnect);socket?.close();stream?.close();street?.close();themeWatcher.disconnect();},{once:true});
 
   origin.addEventListener('input',()=>{dirty=true;});
   origin.addEventListener('submit',event=>{

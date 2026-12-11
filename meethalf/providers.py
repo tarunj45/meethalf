@@ -1,6 +1,7 @@
 """Optional venue and travel providers. Network I/O occurs outside room transactions."""
 import json
 import os
+from math import isfinite
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -8,6 +9,9 @@ from urllib.request import Request, urlopen
 from .algorithms import SPEED, centroid, haversine
 
 VALHALLA = os.getenv("VALHALLA_URL", "").rstrip("/")
+ORS_KEY = os.getenv("OPENROUTESERVICE_API_KEY", "")
+ORS_MATRIX = "https://api.heigit.org/openrouteservice/v2/matrix"
+ORS_PROFILES = {"drive": "driving-car", "walk": "foot-walking", "cycle": "cycling-regular"}
 OVERPASS = os.getenv("OVERPASS_URL", "")
 GEOCODER = os.getenv("GEOCODER_URL", "").rstrip("/")
 USER_AGENT = os.getenv("PROVIDER_USER_AGENT", "MeetHalf local development")
@@ -21,10 +25,12 @@ class ProviderError(Exception):
     pass
 
 
-def fetch(url, data=None, content_type="application/json"):
+def fetch(url, data=None, content_type="application/json", authorization=None):
     headers = {"User-Agent": USER_AGENT, "Content-Type": content_type}
     if VALHALLA and url.startswith(f"{VALHALLA}/"):
         headers["X-Client-Id"] = ROUTING_CLIENT_ID
+    if authorization:
+        headers["Authorization"] = authorization
     request = Request(url, data, headers)
     try:
         with urlopen(request, timeout=7) as response:
@@ -59,12 +65,44 @@ def discover(center):
     return sorted(venues, key=lambda venue: haversine(center, venue["point"]))[:16]
 
 
+def routing_status():
+    if ORS_KEY:
+        return "openrouteservice configured"
+    if VALHALLA:
+        return "Valhalla configured"
+    return "Straight-line estimates"
+
+
+def openrouteservice_matrix(people, venues):
+    matrix = [None] * len(people)
+    for mode, profile in ORS_PROFILES.items():
+        indices = [index for index, person in enumerate(people) if person["mode"] == mode]
+        if not indices:
+            continue
+        points = [people[index]["point"] for index in indices] + [venue["point"] for venue in venues]
+        request = {"locations": [[lon, lat] for lat, lon in points],
+                   "sources": [str(index) for index in range(len(indices))],
+                   "destinations": [str(index) for index in range(len(indices), len(points))],
+                   "metrics": ["duration"]}
+        result = fetch(f"{ORS_MATRIX}/{profile}", json.dumps(request).encode(), authorization=ORS_KEY)
+        rows = result.get("durations") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(indices) or any(
+                not isinstance(row, list) or len(row) != len(venues) for row in rows):
+            raise ProviderError("openrouteservice returned an incomplete matrix.")
+        for index, row in zip(indices, rows, strict=True):
+            matrix[index] = [seconds/60 if type(seconds) in (int, float) and isfinite(seconds) and seconds >= 0
+                             else None for seconds in row]
+    return matrix
+
+
 def recommend_inputs(people, manual):
     center = centroid([p["point"] for p in people])
     venues = list(manual) + discover(center)
     if not venues:
         venues = [{"id": "center", "name": "Geographic midpoint", "point": center,
                    "category": "Custom point", "accessible": None}]
+    if ORS_KEY:
+        return venues, openrouteservice_matrix(people, venues), "openrouteservice · © OpenStreetMap contributors · no live traffic"
     if not VALHALLA:
         matrix = [[haversine(p["point"], v["point"])*60/SPEED[p["mode"]] for v in venues] for p in people]
         return venues, matrix, "Straight-line estimates · excludes roads, barriers and traffic"

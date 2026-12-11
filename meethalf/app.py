@@ -109,6 +109,9 @@ async def maintenance_loop():
 
 @asynccontextmanager
 async def lifespan(_):
+    if storage.VERCEL:
+        yield
+        return
     storage.migrate()
     task = asyncio.create_task(maintenance_loop())
     yield
@@ -120,6 +123,16 @@ async def lifespan(_):
 app = FastAPI(title="MeetHalf", version="0.1.0", lifespan=lifespan, docs_url="/api/docs",
               redoc_url=None, openapi_url="/api/openapi.json")
 app.include_router(auth.router)
+
+
+@app.get(V1 + "/internal/cleanup", include_in_schema=False)
+def scheduled_cleanup(request: Request):
+    secret = os.getenv("CRON_SECRET", "")
+    supplied = request.headers.get("authorization", "").encode()
+    if not secret or not secrets.compare_digest(supplied, ("Bearer " + secret).encode()):
+        raise HTTPException(404, "Endpoint not found.")
+    maintain()
+    return {"status": "ok"}
 
 
 def same_origin(origin, host, scheme):
@@ -209,7 +222,7 @@ def demo_run(payload: DemoRun):
 
 @app.get(V1 + "/providers/status")
 def provider_status():
-    return {"routing": "Valhalla configured" if providers.VALHALLA else "Straight-line estimates",
+    return {"routing": providers.routing_status(),
             "venues": "Overpass configured" if providers.OVERPASS else "Manual venue points",
             "geocoding": bool(providers.GEOCODER), "email": bool(os.getenv("SMTP_HOST")),
             "google": bool(auth.GOOGLE_ID and auth.GOOGLE_SECRET)}

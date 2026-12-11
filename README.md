@@ -32,7 +32,7 @@ For PostgreSQL/PostGIS and local email, run `docker compose up --build`. Use [lo
 
 ## Architecture
 
-FastAPI serves the web client and the versioned API locally. On Vercel, the static frontend proxies API requests and connects directly to the FastAPI WebSocket using a one-use room ticket. SQLite and PostgreSQL share the room transaction contract. Each member refetches their own projection when the room version changes. See [Vercel deployment](DEPLOYMENT.md), [architecture](ARCHITECTURE.md), [schema](DATABASE_SCHEMA.md), [algorithms](ALGORITHMS.md), and [API contracts](API_CONTRACTS.md).
+FastAPI serves the web client, API, and WebSockets on one origin, including the single-project Vercel setup. SQLite and PostgreSQL share the room transaction contract. Each member refetches their own projection when the room version changes. See [Vercel deployment](DEPLOYMENT.md), [architecture](ARCHITECTURE.md), [schema](DATABASE_SCHEMA.md), [algorithms](ALGORITHMS.md), and [API contracts](API_CONTRACTS.md).
 
 Guest collaboration works without a key. Configure Valhalla for real road-based estimates, Overpass for venue discovery, and supported geocoding for address search. Unconfigured rooms label straight-line travel estimates. The demo labels synthetic values. See [credential setup](CREDENTIALS_SETUP.md) and [deployment](DEPLOYMENT.md). OpenStreetMap-backed providers use [OpenStreetMap data and attribution](https://www.openstreetmap.org/copyright).
 
