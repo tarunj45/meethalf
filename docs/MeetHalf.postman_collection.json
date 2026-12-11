@@ -1,0 +1,476 @@
+{
+  "info": {
+    "name": "MeetHalf local API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Me",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/auth/me",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Send Otp",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/otp",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"developer@example.test\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Verify Otp",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/verify",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"developer@example.test\",\n  \"code\": \"{{otp}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/logout",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          }
+        },
+        {
+          "name": "Delete Account",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/delete-account",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          }
+        },
+        {
+          "name": "Google Start",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/auth/google",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Google Callback",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/auth/google/callback",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/health",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Ready",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/ready",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Demo",
+      "item": [
+        {
+          "name": "Scenarios",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/demo",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Demo Run",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/demo",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"scenario\": \"jaipur\",\n  \"preset\": \"balanced\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Providers",
+      "item": [
+        {
+          "name": "Provider Status",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/providers/status",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Geocoding",
+      "item": [
+        {
+          "name": "Geocoding",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/geocoding/search?query={{query}}",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Rooms",
+      "item": [
+        {
+          "name": "Rooms",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/rooms",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Create Room",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Host Tara\",\n  \"title\": \"Coffee\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const room = pm.response.json();",
+                  "pm.environment.set('roomId', room.id);",
+                  "pm.environment.set('invite', room.invite);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Join Room",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/join",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{invite}}\",\n  \"name\": \"Guest Dev\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Read Room",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "New Invite",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/invite",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set('invite', pm.response.json().invite);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Qr Code",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/qr",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{invite}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Set Origin",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/participants/me",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"point\": [\n    26.9124,\n    75.7873\n  ],\n  \"mode\": \"cycle\",\n  \"consent\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Add Venue",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/venues",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Coffee spot\",\n  \"point\": [\n    26.915,\n    75.79\n  ]\n}"
+            }
+          }
+        },
+        {
+          "name": "Recommendations",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/recommendations",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"preset\": \"balanced\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const top = pm.response.json().results?.candidates?.[0];",
+                  "if (top) pm.environment.set('candidate', top.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Vote",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/votes",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"candidate\": \"{{candidate}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Finalize",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/finalize",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"when\": \"{{meetingTime}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Close",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/close",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          }
+        },
+        {
+          "name": "Itinerary",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/itinerary",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Calendar",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/calendar",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        },
+        {
+          "name": "Socket Ticket",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/socket-ticket",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          }
+        },
+        {
+          "name": "Event Stream",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/rooms/{{roomId}}/events",
+            "description": "Use the app's session cookie for protected routes. See API_CONTRACTS.md."
+          }
+        }
+      ]
+    }
+  ]
+}
