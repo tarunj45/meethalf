@@ -91,8 +91,15 @@ export async function demoPage(lab = false) {
   const details = root.querySelector('#lab-details');
   let data, selection, modes, nodes, clearMap, generation = 0, timer;
 
+  function setResultsPending(pending) {
+    results.setAttribute('aria-busy',String(pending));
+    for (const button of results.querySelectorAll('button')) button.disabled=pending;
+  }
+
   function schedule() {
     clearTimeout(timer);
+    ++generation;
+    setResultsPending(true);
     timer = setTimeout(run, 240);
   }
 
@@ -119,7 +126,9 @@ export async function demoPage(lab = false) {
   }
 
   async function run() {
+    clearTimeout(timer);
     const current = ++generation;
+    setResultsPending(true);
     const values = new FormData(form);
     const weights = ['maxWeight','totalWeight','spreadWeight'].map(k => values.get(k));
     status(region,'Calculating the travel matrix…');
@@ -135,6 +144,8 @@ export async function demoPage(lab = false) {
       status(region,`${data.candidates.length} feasible venues · ${Object.keys(data.rejected).length} excluded`);
     } catch (error) {
       if (current === generation) status(region,error.message,true);
+    } finally {
+      if (current === generation) setResultsPending(false);
     }
   }
   scenario.addEventListener('change',() => { modes=undefined; nodes=undefined; run(); });

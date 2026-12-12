@@ -18,10 +18,11 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from .storage import connect, execute, get_room, write_room
+from .storage import connect, execute, write_room
 
 router = APIRouter(prefix="/api/v1/auth")
 COOKIE = "meethalf_session"
+GUEST_SESSION_AGE = 100 * 86400
 SECRET = os.getenv("SESSION_SECRET")
 PRODUCTION = os.getenv("APP_ENV") == "production"
 if PRODUCTION and (not SECRET or len(SECRET) < 32):
@@ -46,16 +47,24 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def is_guest(identity):
+    return identity.startswith("guest-")
+
+
+def session_age(identity):
+    return GUEST_SESSION_AGE if is_guest(identity) else 7 * 86400
+
+
 def issue(conn, identity, scope=None):
     token = secrets.token_urlsafe(32)
-    expires = now() + (86400 if scope else 7*86400)
+    expires = now() + session_age(identity)
     execute(conn, "DELETE FROM sessions WHERE expires<=?", (now(),))
     execute(conn, "INSERT INTO sessions VALUES (?,?,?,?)", (digest(token), identity, scope, expires))
     return token
 
 
 def set_session(response, token, guest=False):
-    response.set_cookie(COOKIE, token, max_age=86400 if guest else 7*86400, httponly=True,
+    response.set_cookie(COOKIE, token, max_age=GUEST_SESSION_AGE if guest else 7*86400, httponly=True,
                         secure=PRODUCTION, samesite="lax", path="/")
 
 
@@ -69,26 +78,29 @@ def identity(conn, request):
 
 def upgrade_guest(conn, request, account_id):
     principal = identity(conn, request)
-    if not principal or principal[1] is None:
+    if not principal or not is_guest(principal[0]):
         return
-    guest_id, scope = principal
-    room = get_room(conn, scope)
-    if not room or room["expires"] <= now() or guest_id not in room["members"]:
-        return
-    if account_id in room["members"]:
-        return
-    room["members"] = {account_id if key == guest_id else key:
-                       value | {"id": account_id} if key == guest_id else value
-                       for key, value in room["members"].items()}
-    if room["owner"] == guest_id:
-        room["owner"] = account_id
-    if guest_id in room["votes"]:
-        room["votes"][account_id] = room["votes"].pop(guest_id)
-    if room["final"] and guest_id in room["final"]["departures"]:
-        departures = room["final"]["departures"]
-        departures[account_id] = departures.pop(guest_id)
-    room["version"] += 1
-    write_room(conn, room)
+    guest_id = principal[0]
+    for (data,) in execute(conn, "SELECT data FROM rooms WHERE expires>?", (now(),)).fetchall():
+        room = json.loads(data)
+        if guest_id not in room["members"]:
+            continue
+        if account_id in room["members"]:
+            room["members"].pop(guest_id)
+            room["results"], room["votes"] = None, {}
+        else:
+            room["members"] = {account_id if key == guest_id else key:
+                               value | {"id": account_id} if key == guest_id else value
+                               for key, value in room["members"].items()}
+            if guest_id in room["votes"]:
+                room["votes"][account_id] = room["votes"].pop(guest_id)
+        if room["owner"] == guest_id:
+            room["owner"] = account_id
+        if room["final"] and guest_id in room["final"]["departures"]:
+            departures = room["final"]["departures"]
+            departures.setdefault(account_id, departures.pop(guest_id))
+        room["version"] += 1
+        write_room(conn, room)
     execute(conn, "DELETE FROM sessions WHERE identity=?", (guest_id,))
 
 
@@ -171,7 +183,7 @@ def account(conn, email, name, google_sub=None):
 def me(request: Request):
     with connect() as conn:
         principal = identity(conn, request)
-        if principal and principal[1] is None:
+        if principal and not is_guest(principal[0]):
             name = execute(conn, "SELECT name FROM accounts WHERE id=?", (principal[0],)).fetchone()
             if name:
                 return {"signedIn": True, "name": name[0]}
@@ -233,7 +245,7 @@ def logout(request: Request, response: Response):
 def delete_account(request: Request, response: Response):
     with connect(write=True) as conn:
         principal = identity(conn, request)
-        if not principal or principal[1] is not None:
+        if not principal or is_guest(principal[0]):
             raise HTTPException(401, "Sign in to delete your account.")
         user_id = principal[0]
         entry = execute(conn, "SELECT email FROM accounts WHERE id=?", (user_id,)).fetchone()

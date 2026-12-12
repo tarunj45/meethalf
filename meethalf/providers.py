@@ -128,8 +128,13 @@ def recommend_inputs(people, manual):
 
 
 def geocode(query):
-    if not GEOCODER:
-        raise ProviderError("Address search is unconfigured. Enter coordinates or use your location.")
-    url = GEOCODER + "/search?" + urlencode({"q": query, "format": "jsonv2", "limit": 5})
-    return [{"name": item["display_name"], "point": [float(item["lat"]), float(item["lon"])]}
-            for item in fetch(url)]
+    if GEOCODER:
+        url = GEOCODER + "/search?" + urlencode({"q": query, "format": "jsonv2", "limit": 5})
+        return [{"name": item["display_name"], "point": [float(item["lat"]), float(item["lon"])]}
+                for item in fetch(url)]
+    if ORS_KEY:
+        url = "https://api.heigit.org/pelias/v1/search?" + urlencode({"text": query, "size": 5})
+        results = fetch(url, authorization=ORS_KEY)
+        return [{"name": item["properties"]["label"], "point": item["geometry"]["coordinates"][:2][::-1]}
+                for item in results.get("features", []) if item.get("geometry", {}).get("type") == "Point"]
+    raise ProviderError("Address search is unconfigured. Place a map pin, enter coordinates, or use your location.")

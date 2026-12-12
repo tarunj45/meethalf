@@ -14,10 +14,10 @@ export async function roomsPage() {
     </div>`;
   const region=root.querySelector('#rooms-status');
   try {
-    const [list,user]=await Promise.all([api('/rooms'),claims()]);
+    const [list,user,providers]=await Promise.all([api('/rooms'),claims(),api('/providers/status')]);
     root.querySelector('#account-privacy').hidden=!user.signedIn;
+    root.querySelector('#sign-in').hidden=user.signedIn || !(providers.google || providers.email);
     if (user.signedIn || user.guest) {
-      root.querySelector('#sign-in').hidden=true;
       root.querySelector('#sign-out').hidden=false;
       root.querySelector('#sign-out').addEventListener('click',event=>submit(event.currentTarget,region,async()=>{
         await api('/auth/logout',{}); go('/');
@@ -25,17 +25,20 @@ export async function roomsPage() {
     }
     status(region,list.length ? '' : 'You don’t have any active rooms. Open an invitation or create a meeting.');
     root.querySelector('#room-list').innerHTML=list.map(r=>`<a class="room-card" href="/meetings/${esc(r.id)}">
-      <strong>${esc(r.title)}</strong><span>${r.final ? 'Finalized' : 'Active'} ↗</span></a>`).join('');
+      <span><strong>${esc(r.title)}</strong>${r.final ? `<small>${esc(dateText(r.final.when))} · ${esc(r.final.name)}</small>` : ''}</span>
+      <span>${r.final ? 'Finalized' : 'Active'} ↗</span></a>`).join('');
   } catch (error) { status(region,error.message,true); }
 }
 
-export async function createPage() {
-  root.innerHTML=`<div class="wrap article">${heading('Create a meeting','Start a room and invite your group.')}
-    <div class="auth-card"><form id="create-room" class="form" method="post">
+export function createForm() {
+  return `<form id="create-room" class="form" method="post">
     <label>Meeting name<input name="title" placeholder="Saturday coffee" required maxlength="100"></label>
     <label>Your display name<input name="name" autocomplete="nickname" required maxlength="60"></label>
     <button class="button primary">Create room ${icon('arrow',16)}</button></form>
-    <p class="status" id="create-status" role="status"></p><p class="state-note">Guest rooms expire in 24 hours. <a href="/login">Sign in</a> first to open your room from another device.</p></div></div>`;
+    <p class="status" id="create-status" role="status"></p><p class="state-note">Start without an account. Return to your guest meetings from this browser.</p>`;
+}
+
+export function wireCreateForm() {
   const form=root.querySelector('#create-room'), region=root.querySelector('#create-status');
   form.addEventListener('submit',event=>{
     event.preventDefault();
@@ -48,6 +51,27 @@ export async function createPage() {
   claims().then(user=>{
     if (user.name && !form.elements.name.value) form.elements.name.value=user.name;
   }).catch(()=>{});
+}
+
+export function wireInviteForm() {
+  const form=root.querySelector('#invite-open'), region=root.querySelector('#invite-status');
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    const entry=new FormData(form).get('invite').trim();
+    let url;
+    try { url=new URL(entry,location.origin); } catch {}
+    if (!url || url.origin!==location.origin || !/^\/join\/[\w-]{43}\/?$/.test(url.pathname)) {
+      status(region,'Paste a valid MeetHalf invitation link.',true);
+      return;
+    }
+    go(url.pathname);
+  });
+}
+
+export function createPage() {
+  root.innerHTML=`<div class="wrap article">${heading('Create a meeting','Start a room and invite your group.')}
+    <div class="auth-card">${createForm()}</div></div>`;
+  wireCreateForm();
 }
 
 export function joinPage(token) {
@@ -114,20 +138,44 @@ export async function roomPage(id, tab) {
       <button class="button primary">Save origin and mark ready</button></form>
       <form class="form" id="geocode-form" method="post" hidden><label>Find an address<input name="address" maxlength="180" required minlength="3"></label><button class="button outline small">Search address</button><div id="geocode-options"></div></form>
       </details><p class="state-note" id="origin-retention" hidden>Starting points were cleared when the room closed for changes.</p>
+      <details class="room-settings" id="schedule-panel" hidden><summary>Find a time that works</summary>
+        <form class="form" id="availability-form" method="post">
+          <label>Available from<input name="availableFrom" type="datetime-local" required></label>
+          <label>Available until<input name="availableUntil" type="datetime-local" required></label>
+          <div class="actions"><button class="button outline small">Save availability</button>
+            <button type="button" class="button outline small" data-action="clear-availability">Clear availability</button></div>
+        </form><div id="availability-summary" aria-live="polite"></div>
+      </details>
       <div id="room-results"></div></div></div></div>`;
   const region=root.querySelector('#room-status'), connection=root.querySelector('#connection');
   const origin=root.querySelector('#start-form'), host=root.querySelector('#room-host');
   const results=root.querySelector('#room-results'), address=root.querySelector('#geocode-form');
   address.style.display='none';
-  let dirty=false, geocodes=[];
+  const availability=root.querySelector('#availability-form');
+  let dirty=false, availabilityDirty=false, geocodes=[];
   const own = () => room.participants.find(p=>p.id===room.self);
   const locked = () => room.closed || room.final;
   const inviteLink = () => location.origin + '/join/' + invitation;
-  const dateValue = () => {
-    const date=new Date(Date.now()+86400000);
+  const dateValue = (value=Date.now()+86400000) => {
+    const date=new Date(value);
     date.setMinutes(date.getMinutes()-date.getTimezoneOffset());
     return date.toISOString().slice(0,16);
   };
+
+  function renderAvailability() {
+    const schedule=room.availability;
+    root.querySelector('#schedule-panel').hidden=!schedule || Boolean(locked());
+    if (!schedule || locked()) return;
+    if (!availabilityDirty) {
+      availability.elements.availableFrom.value=schedule.self ? dateValue(schedule.self[0]) : '';
+      availability.elements.availableUntil.value=schedule.self ? dateValue(schedule.self[1]) : '';
+    }
+    const common=schedule.common[0];
+    root.querySelector('#availability-summary').innerHTML=`<p class="state-note">${schedule.responses} of ${room.participants.length} participants shared an upcoming window.</p>
+      ${common ? `<p class="state-note">Overlap from ${esc(dateText(common[0]))} to ${esc(dateText(common[1]))}.</p>
+        ${room.isHost && room.results?.candidates?.length ? '<button type="button" class="button small outline" data-action="use-overlap">Use the shared time</button>' : ''}`
+        : schedule.responses>1 ? '<p class="state-note">The submitted windows do not overlap yet.</p>' : ''}`;
+  }
 
   function syncOrigin(force = false) {
     if (dirty && !force) return;
@@ -192,7 +240,7 @@ export async function roomPage(id, tab) {
   }
 
   function render(incoming) {
-    if (room && incoming.version < room.version) return;
+    if (room && incoming.version <= room.version) return;
     room=incoming;
     document.title=room.title+' · MeetHalf';
     root.querySelector('#room-title').textContent=room.title;
@@ -208,11 +256,12 @@ export async function roomPage(id, tab) {
     syncOrigin();
     renderHost();
     renderResults();
+    renderAvailability();
     root.querySelector('#passport').innerHTML=room.final ? passport(room) : '';
     if (tab==='itinerary' && room.final) root.querySelector('#passport').scrollIntoView({block:'nearest'});
   }
   async function fetchRoom() {
-    try { render(await api(path)); status(region,''); }
+    try { render(await api(path)); }
     catch (error) { status(region,error.message,true); connection.textContent='Unavailable'; }
   }
   try { render(await api(path)); active=true; }
@@ -278,6 +327,20 @@ export async function roomPage(id, tab) {
   addEventListener('pagehide',()=>{active=false;clearInterval(heartbeat);clearInterval(polling);clearTimeout(reconnect);socket?.close();stream?.close();street?.close();themeWatcher.disconnect();},{once:true});
 
   origin.addEventListener('input',()=>{dirty=true;});
+  availability.addEventListener('input',()=>{availabilityDirty=true;});
+  availability.addEventListener('submit',event=>{
+    event.preventDefault();
+    const data=new FormData(availability);
+    submit(availability.querySelector('button'),region,async()=>{
+      const incoming=await api(path+'/availability/me',{
+        start:new Date(data.get('availableFrom')).toISOString(),
+        end:new Date(data.get('availableUntil')).toISOString()
+      },'PATCH');
+      availabilityDirty=false;
+      render(incoming);
+      status(region,'Availability saved.');
+    });
+  });
   origin.addEventListener('submit',event=>{
     event.preventDefault();
     const data=new FormData(origin);
@@ -291,7 +354,7 @@ export async function roomPage(id, tab) {
   address.addEventListener('submit',event=>{
     event.preventDefault();
     submit(address.querySelector('button'),region,async()=>{
-      geocodes=await api('/geocoding/search?query='+encodeURIComponent(new FormData(address).get('address')),{});
+      geocodes=await api('/geocoding/search',{query:new FormData(address).get('address')});
       address.querySelector('#geocode-options').innerHTML=geocodes.length ? geocodes.map((g,i)=>
         `<button type="button" class="button outline small" data-address="${i}">${esc(g.name)}</button>`).join(' ') : 'No matching addresses.';
     });
@@ -319,6 +382,26 @@ export async function roomPage(id, tab) {
     const button=event.target.closest('[data-action]');
     if (!button) return;
     const action=button.dataset.action;
+    if (action==='clear-availability') {
+      submit(button,region,async()=>{
+        const incoming=await api(path+'/availability/me',{},'PATCH');
+        availabilityDirty=false;
+        render(incoming);
+        status(region,'Availability cleared.');
+      });
+      return;
+    }
+    if (action==='use-overlap') {
+      const input=host.querySelector('#final-form [name=when]');
+      if (input && room.availability.common[0]) {
+        const rounded=Math.ceil(Date.parse(room.availability.common[0][0])/60000)*60000;
+        if (rounded<Date.parse(room.availability.common[0][1])) {
+          input.value=dateValue(rounded);
+          input.focus();
+        } else status(region,'That overlap is shorter than a minute. Choose a time manually.',true);
+      }
+      return;
+    }
     if (action==='pin-origin' || action==='pin-venue') {
       street?.pick(action==='pin-origin'?'origin':'venue');
       return;

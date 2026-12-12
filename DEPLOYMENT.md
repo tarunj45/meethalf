@@ -2,6 +2,8 @@
 
 ## One Vercel project with Supabase PostGIS
 
+MeetHalf’s Vercel functions are placed in Singapore (`sin1`) to run in the same region as the current Supabase instance. Select a matching region if moving the database. The HeiGIT key also enables address search through Pelias. [Vercel function regions](https://vercel.com/docs/functions/configuring-functions/region) · [HeiGIT API documentation](https://playground.heigit.org/).
+
 1. Push main to GitHub and import the repository on Vercel Hobby. Grant the Vercel GitHub App access to the MeetHalf repository. Select FastAPI as the framework. The root app.py exposes the frontend, HTTP API, and WebSocket routes on one origin.
 2. Create a Supabase Free project. From Connect, copy the Transaction pooler connection string on port 6543. Add sslmode=require to its query string. Keep the password and URL private.
 3. Apply the SQL files in migrations/ from Supabase SQL Editor in numeric order before deployment. Alternatively set the session-pooler or direct PostgreSQL DSN locally and run python -m meethalf.storage. The backend expects the schema to exist. Application tables use row-level security without client policies.

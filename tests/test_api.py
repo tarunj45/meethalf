@@ -91,6 +91,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(code,200)
         self.assertNotIn("departures",result["final"])
         self.assertTrue(result["final"]["departure"])
+        self.assertEqual(result["expires"], int(datetime.fromisoformat(when).timestamp()) + 86400)
         self.assertFalse(any(p["hasOrigin"] for p in result["participants"]))
         code, calendar=self.guest.call("GET",url+"/calendar")
         self.assertEqual(code,200)
@@ -100,8 +101,35 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.guest.call("POST","/api/v1/auth/logout",{})[0],200)
         self.assertEqual(self.guest.call("GET",url)[0],404)
 
+    def test_guest_can_keep_multiple_meetings_in_one_browser(self):
+        first, first_url = self.create()
+        second, second_url = self.create()
+        self.assertEqual(first["self"], second["self"])
+        self.assertEqual({room["id"] for room in self.host.call("GET","/api/v1/rooms")[1]}, {first["id"], second["id"]})
+        for room, url in ((first, first_url), (second, second_url)):
+            self.assertEqual(self.guest.call("GET",url)[0],404)
+            self.assertEqual(self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})[0],200)
+        self.assertEqual(self.guest.call("GET",first_url)[0],200)
+        self.assertEqual(self.guest.call("GET",second_url)[0],200)
+
+    def test_room_suggests_only_the_overlap_and_keeps_individual_windows_private(self):
+        room,url = self.create()
+        endpoint = url + "/availability/me"
+        self.assertEqual(self.guest.call("PATCH",endpoint,{})[0],404)
+        self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})
+        tomorrow=datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+        times=[(tomorrow+timedelta(hours=i)).isoformat() for i in range(4)]
+        self.assertEqual(self.host.call("PATCH",endpoint,{"start":times[2],"end":times[1]})[0],422)
+        self.assertEqual(self.host.call("PATCH",endpoint,{"start":times[0],"end":times[2]})[0],200)
+        status,result=self.guest.call("PATCH",endpoint,{"start":times[1],"end":times[3]})
+        self.assertEqual(status,200)
+        self.assertEqual(result["availability"], {"self":[times[1],times[3]],"responses":2,"common":[[times[1],times[2]]]})
+        self.assertNotIn("availability",result["participants"][0])
+        self.assertEqual(self.guest.call("PATCH",endpoint,{})[1]["availability"]["common"],[])
+
     def test_otp_attempts_replay_and_guest_upgrade(self):
         room,url=self.create()
+        _,second_url=self.create()
         first={"email":"host@example.org"}
         with patch.object(auth,"mailbox") as send, patch.object(auth.secrets,"randbelow",return_value=543210):
             self.assertEqual(self.host.call("POST","/api/v1/auth/otp",first)[0],202)
@@ -110,6 +138,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.host.call("POST","/api/v1/auth/verify",first|{"code":"000000"})[0],400)
             self.assertEqual(self.host.call("POST","/api/v1/auth/verify",first|{"code":"543210"})[0],200)
             self.assertTrue(self.host.call("GET",url)[1]["isHost"])
+            self.assertTrue(self.host.call("GET",second_url)[1]["isHost"])
             self.assertEqual(self.guest.call("POST","/api/v1/auth/verify",first|{"code":"543210"})[0],400)
             second={"email":"second@example.org"}
             self.assertEqual(self.guest.call("POST","/api/v1/auth/otp",second)[0],202)

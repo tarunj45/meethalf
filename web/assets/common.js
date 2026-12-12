@@ -13,12 +13,13 @@ export async function api(path, data, method = data ? 'POST' : 'GET') {
     options.body = JSON.stringify(data);
   }
   const response = await fetch('/api/v1'+path, options);
-  const body = await response.json();
+  const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
   if (!response.ok) {
-    const error = new Error(typeof body.detail === 'string' ? body.detail : 'Something went wrong.');
+    const error = new Error(typeof body?.detail === 'string' ? body.detail : 'MeetHalf could not complete the request. Try again in a moment.');
     error.status = response.status;
     throw error;
   }
+  if (body === null) throw new Error('MeetHalf returned an unexpected response. Try again in a moment.');
   return body;
 }
 export function status(element, message, error = false) {

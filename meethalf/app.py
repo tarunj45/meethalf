@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import auth, demo, providers, storage
-from .algorithms import rank
+from .algorithms import intersect_availability, rank
 
 V1 = "/api/v1"
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -54,6 +54,15 @@ class Participant(BaseModel):
         if value and not (-90 <= value[0] <= 90 and -180 <= value[1] <= 180):
             raise ValueError("Enter valid latitude and longitude.")
         return value
+
+
+class Availability(BaseModel):
+    start: datetime | None = None
+    end: datetime | None = None
+
+
+class AddressSearch(BaseModel):
+    query: str = Field(default="", max_length=180)
 
 
 class Options(BaseModel):
@@ -224,16 +233,17 @@ def demo_run(payload: DemoRun):
 def provider_status():
     return {"routing": providers.routing_status(),
             "venues": "Overpass configured" if providers.OVERPASS else "Manual venue points",
-            "geocoding": bool(providers.GEOCODER), "email": bool(os.getenv("SMTP_HOST")),
+            "geocoding": bool(providers.GEOCODER or providers.ORS_KEY), "email": bool(os.getenv("SMTP_HOST")),
             "google": bool(auth.GOOGLE_ID and auth.GOOGLE_SECRET)}
 
 
 @app.post(V1 + "/geocoding/search")
-def geocoding(request: Request, query: str = ""):
-    if not 3 <= len(query.strip()) <= 180:
+def geocoding(payload: AddressSearch, query: str = ""):
+    address = (payload.query or query).strip()
+    if not 3 <= len(address) <= 180:
         raise HTTPException(422, "Enter an address between 3 and 180 characters.")
     auth.allow("geocoder-global", 1, 1)
-    return providers.geocode(query.strip())
+    return providers.geocode(address)
 
 
 def name(value):
@@ -283,8 +293,21 @@ def public_room(room, identity):
     if final:
         final = {key: value for key, value in final.items() if key != "departures"} | {
             "departure": final["departures"].get(identity)}
+    windows = []
+    current = auth.now()
+    for person in room["members"].values():
+        if window := person.get("availability"):
+            start, end = (int(datetime.fromisoformat(value).timestamp()) for value in window)
+            if end > current + 300:
+                windows.append([(max(start, current + 300), end)])
+    matches = intersect_availability(windows) if len(windows) >= 2 else []
+    availability = {"self": room["members"][identity].get("availability"),
+                    "responses": len(windows),
+                    "common": [[datetime.fromtimestamp(value, timezone.utc).isoformat() for value in match]
+                               for match in matches]}
     return {key: room[key] for key in ("id", "title", "expires", "version", "results", "votes", "manual", "closed")} | {
-        "self": identity, "isHost": room["owner"] == identity, "participants": participants, "final": final}
+        "self": identity, "isHost": room["owner"] == identity, "participants": participants,
+        "final": final, "availability": availability}
 
 
 def update(conn, room, invalidate=False):
@@ -315,17 +338,14 @@ def create_room(payload: Titled, request: Request, response: Response):
     room_id, invite = str(uuid4()), secrets.token_urlsafe(32)
     with storage.connect(write=True) as conn:
         session = auth.identity(conn, request)
-        registered = session and session[1] is None
-        if session and not registered:
-            raise HTTPException(409, "Sign out of the current guest meeting before creating another room.")
-        identity = session[0] if registered else "guest-" + uuid4().hex
+        identity = session[0] if session else "guest-" + uuid4().hex
         room = {"id": room_id, "title": name(payload.title), "owner": identity, "expires": auth.now()+86400,
                 "version": 1, "members": {identity: member(identity, name(payload.name))},
                 "manual": [], "results": None, "votes": {}, "final": None, "closed": False}
         storage.execute(conn, "INSERT INTO rooms VALUES (?,?,?,?)",
                         (room_id, auth.digest(invite), room["expires"], json.dumps(room)))
-        if not registered:
-            auth.set_session(response, auth.issue(conn, identity, room_id), guest=True)
+        if not session or session[1] is not None:
+            auth.set_session(response, auth.issue(conn, identity), guest=True)
     return public_room(room, identity) | {"invite": invite}
 
 
@@ -341,16 +361,13 @@ def join_room(payload: Join, request: Request, response: Response):
         previous = auth.identity(conn, request)
         if previous and previous[1] in (None, room["id"]) and previous[0] in room["members"]:
             return public_room(room, previous[0])
-        if previous and previous[1] is not None:
-            raise HTTPException(409, "Sign out of the current guest meeting before joining another room.")
         require_open(room)
         if len(room["members"]) >= MAX_PEOPLE:
             raise HTTPException(409, "This meeting has reached its 16-participant limit.")
-        registered = bool(previous and previous[1] is None)
-        identity = previous[0] if registered else "guest-" + uuid4().hex
+        identity = previous[0] if previous else "guest-" + uuid4().hex
         room["members"][identity] = member(identity, name(payload.name))
-        if not registered:
-            auth.set_session(response, auth.issue(conn, identity, room["id"]), guest=True)
+        if not previous or previous[1] is not None:
+            auth.set_session(response, auth.issue(conn, identity), guest=True)
         update(conn, room, invalidate=True)
     return public_room(room, identity)
 
@@ -427,6 +444,25 @@ def add_venue(room_id: str, payload: Venue, request: Request):
     return public_room(room, identity)
 
 
+@app.patch(V1 + "/rooms/{room_id}/availability/me")
+def set_availability(room_id: str, payload: Availability, request: Request):
+    start, end = payload.start, payload.end
+    if start is None and end is None:
+        available = None
+    else:
+        now = datetime.now(timezone.utc)
+        if (start is None or end is None or start.utcoffset() is None or end.utcoffset() is None
+                or not start < end or not now < end <= now + timedelta(days=90)):
+            raise HTTPException(422, "Enter an availability window that ends in the next 90 days.")
+        available = [value.astimezone(timezone.utc).isoformat() for value in (start, end)]
+    with storage.connect(write=True) as conn:
+        room, identity = authorized(conn, room_id, request)
+        require_open(room)
+        room["members"][identity]["availability"] = available
+        update(conn, room)
+    return public_room(room, identity)
+
+
 @app.post(V1 + "/rooms/{room_id}/recommendations")
 def recommendations(room_id: str, options: Options, request: Request):
     with storage.connect() as conn:
@@ -495,7 +531,9 @@ def finalize(room_id: str, payload: Finalize, request: Request):
             "departures": {person_id: (payload.when-timedelta(minutes=trip+5)).astimezone(timezone.utc).isoformat()
                            for person_id, trip in zip(room["members"], chosen["trips"], strict=True)}}
         for person in room["members"].values():
-            person.update(point=None, limit=None)
+            person.update(point=None, limit=None, availability=None)
+        room["expires"] = max(room["expires"], int(payload.when.timestamp()) + 86400)
+        storage.execute(conn, "UPDATE rooms SET expires=? WHERE id=?", (room["expires"], room_id))
         update(conn, room)
     return public_room(room, identity)
 
@@ -507,7 +545,7 @@ def close(room_id: str, request: Request):
         require_host(room, identity)
         room["closed"] = True
         for person in room["members"].values():
-            person.update(point=None, limit=None, ready=False)
+            person.update(point=None, limit=None, ready=False, availability=None)
         update(conn, room)
     return public_room(room, identity)
 

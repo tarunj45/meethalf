@@ -1,5 +1,11 @@
 # Project state · 12 December 2026
 
+## Daily-use release
+
+The production homepage starts and joins real meetings. A small Demo link opens the isolated sample-data experience. Returning guests can access multiple meetings in the same browser. Room members can share availability and use the common time when finalizing. Finalized rooms remain accessible until at least a day after the scheduled meeting.
+
+Vercel hosts the frontend and API at [meethalf-woad.vercel.app](https://meethalf-woad.vercel.app/), with Supabase PostgreSQL. The production room workflow passed browser tests. The Vercel function region is set to Singapore to match the database. Production still requires credentials for door-to-door road estimates, address search, and account sign-in.
+
 ## Permanent deployment preparation
 
 GitHub has the pushed `main` branch in the private `tarunj45/meethalf` repository. The current release uses one Vercel FastAPI project for the web client, API, and WebSockets, with Supabase as the production database. The Vercel account can see the GitHub repository. The Supabase MeetHalf Free organization is created. The project form requires a database password.

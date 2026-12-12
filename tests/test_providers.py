@@ -27,3 +27,11 @@ class OpenrouteServiceTests(unittest.TestCase):
         with patch.object(providers, "fetch", return_value={"durations":[[]]}):
             with self.assertRaises(providers.ProviderError):
                 providers.openrouteservice_matrix([{"mode":"drive","point":(26,75)}],[{"point":(27,76)}])
+
+    def test_heigit_key_also_enables_address_search(self):
+        answer = {"features":[{"geometry":{"type":"Point","coordinates":[75.79,26.91]},
+                              "properties":{"label":"Test venue, Jaipur"}}]}
+        with patch.object(providers, "ORS_KEY", "test-key"), patch.object(providers, "GEOCODER", ""), patch.object(providers, "fetch", return_value=answer) as fetch:
+            self.assertEqual(providers.geocode("Test & venue"), [{"name":"Test venue, Jaipur","point":[26.91,75.79]}])
+        self.assertIn("/pelias/v1/search?text=Test+%26+venue",fetch.call_args.args[0])
+        self.assertEqual(fetch.call_args.kwargs["authorization"],"test-key")

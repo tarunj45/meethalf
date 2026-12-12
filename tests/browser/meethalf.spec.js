@@ -13,14 +13,15 @@ test('landing, accessible layout and interactive recommendations', async ({page}
     await page.setViewportSize({width,height});
     await page.goto('/');
     await expect(page.getByRole('heading',{name:'Different places. One perfect meeting.'})).toBeVisible();
-    await expect(page.locator('[data-atlas-status]')).toBeHidden();
+    await expect(page.getByRole('button',{name:'Create room'})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Demo',exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     if(capture && (width===390 || width===1440)){
       await page.waitForTimeout(1750);
       await page.screenshot({path:`docs/screenshots/landing-${width}.png`,fullPage:true});
     }
   }
-  await page.getByRole('link',{name:'Explore live demo'}).click();
+  await page.getByRole('link',{name:'Demo',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Recommended venues'})).toBeVisible();
   await page.getByLabel('Diya transportation').selectOption('drive');
   await expect(page.getByLabel('Diya transportation')).toHaveValue('drive');
@@ -39,7 +40,7 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
   const hostContext=await browser.newContext({baseURL,permissions:['geolocation'],geolocation:{latitude:26.9124,longitude:75.7873,accuracy:20}});
   const guestContext=await browser.newContext({baseURL,acceptDownloads:true});
   const host=await hostContext.newPage(), guest=await guestContext.newPage();
-  await host.goto('/meetings/new');
+  await host.goto('/');
   await host.getByLabel('Meeting name').fill('Saturday Coffee');
   await host.getByLabel('Your display name').fill('Host Tara');
   await host.getByRole('button',{name:'Create room'}).click();
@@ -68,11 +69,27 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
   const roomURL=host.url();
   await guest.goto(roomURL);
   await expect(guest.getByRole('heading',{name:'Meeting unavailable'})).toBeVisible();
-  await guest.goto(await host.locator('.invite a').getAttribute('href'));
+  const invitation=await host.locator('.invite a').getAttribute('href');
+  await guest.goto('/');
+  await guest.getByText('Join with an invitation',{exact:true}).click();
+  await guest.getByLabel('Meeting invitation').fill(invitation);
+  await guest.getByRole('button',{name:'Open invitation'}).click();
   await guest.getByLabel('Your display name').fill('Guest Dev');
   await guest.getByRole('button',{name:'Join meeting'}).click();
   await expect(guest.getByRole('heading',{name:'Saturday Coffee'})).toBeVisible();
   await expect(host.locator('#room-people').getByText('Guest Dev',{exact:true})).toBeVisible();
+  const future=new Date(Date.now()+7200000);
+  future.setMinutes(future.getMinutes()-future.getTimezoneOffset());
+  const start=future.toISOString().slice(0,16);
+  const end=new Date(future.getTime()+3600000).toISOString().slice(0,16);
+  for(const participant of [host,guest]){
+    await participant.getByText('Find a time that works',{exact:true}).click();
+    await participant.getByLabel('Available from',{exact:true}).fill(start);
+    await participant.getByLabel('Available until',{exact:true}).fill(end);
+    await participant.getByRole('button',{name:'Save availability',exact:true}).click();
+    await expect(participant.getByText('Availability saved.',{exact:true})).toBeVisible();
+  }
+  await expect(host.getByText(/Overlap from/)).toBeVisible();
   await host.getByRole('button',{name:'Use my location'}).click();
   await expect(host.locator('#start-form').getByLabel('Latitude',{exact:true})).toHaveValue('26.912400');
   await host.getByRole('checkbox').check();
@@ -95,6 +112,8 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
   await expect(guest.getByRole('heading',{name:'Recommended venues'})).toBeVisible();
   await guest.getByRole('button',{name:'Vote for this venue'}).click();
   await expect(host.getByText('Top match · Custom point · Pareto · 1 vote(s)')).toBeVisible();
+  await host.getByRole('button',{name:'Use the shared time',exact:true}).click();
+  await expect(host.getByLabel('Meeting time',{exact:true})).toHaveValue(start);
   await host.getByRole('button',{name:'Finalize meeting'}).click();
   await expect(guest.getByRole('heading',{name:'Meeting Passport'})).toBeVisible();
   await guest.getByRole('button',{name:'Itinerary QR'}).click();
@@ -102,6 +121,8 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
   const download=guest.waitForEvent('download');
   await guest.getByRole('link',{name:'Download calendar'}).click();
   expect((await download).suggestedFilename()).toBe('meethalf.ics');
+  await host.reload();
+  await expect(host.getByRole('heading',{name:'Meeting Passport'})).toBeVisible();
   if(capture){
     await mkdir('docs/screenshots',{recursive:true});
     await host.screenshot({path:'docs/screenshots/finalized-room.png',fullPage:true});
