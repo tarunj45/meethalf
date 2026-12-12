@@ -1,4 +1,4 @@
-const CACHE = 'meethalf-static-v5';
+const CACHE = 'meethalf-static-v6';
 const SAFE = ['/offline','/assets/style.css','/assets/mark.svg','/assets/icon-192.png','/assets/icon-512.png',
   '/assets/main.js','/assets/atlas.js','/assets/common.js','/assets/demo.js','/assets/rooms.js',
   '/assets/street-map.js','/assets/google-map.js','/assets/hosting.js','/assets/i18n.js'];

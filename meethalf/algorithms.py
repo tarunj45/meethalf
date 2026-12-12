@@ -88,7 +88,10 @@ def rank(participants, venues, matrix, preset="balanced", weights=None, category
     choices, rejected = [], {}
     for index, venue in enumerate(venues):
         trips = [matrix[i][index] for i in range(len(participants))]
-        reason = None
+        reason = venue.get("venueRejection")
+        if reason:
+            rejected[venue["id"]] = reason
+            continue
         if category and venue["category"] != category:
             reason = "Category mismatch"
         elif wheelchair and venue.get("accessible") is not True:

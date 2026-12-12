@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from unittest.mock import patch
 
-from meethalf import auth, providers, storage
+from meethalf import auth, providers, storage, transit
 from fastapi import HTTPException
 
 from meethalf.app import app, redeem_socket_ticket
@@ -94,7 +94,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(code,200)
         self.assertNotIn("departures",result["final"])
         self.assertTrue(result["final"]["departure"])
-        self.assertEqual(result["expires"], int(datetime.fromisoformat(when).timestamp()) + 15*86400)
+        self.assertEqual(result["expires"], int(datetime.fromisoformat(when).timestamp()) + 44*86400)
         self.assertFalse(any(p["hasOrigin"] for p in result["participants"]))
         code, calendar=self.guest.call("GET",url+"/calendar")
         self.assertEqual(code,200)
@@ -208,6 +208,41 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result["results"]["preset"],"balanced")
         self.assertEqual(result["results"]["candidates"],[])
         self.assertIn("budget",next(iter(result["results"]["rejected"].values())))
+
+    def test_mixed_metro_group_can_reschedule_and_repeat_without_copying_origins(self):
+        room,url = self.create()
+        self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})
+        self.host.call("PATCH",url+"/participants/me",{"point":[26.91,75.76],"mode":"metro","consent":True})
+        self.guest.call("PATCH",url+"/participants/me",{"point":[26.91,75.81],"mode":"walk","consent":True})
+        self.host.call("POST",url+"/venues",{"name":"Coffee","point":[26.91,75.80],"indoor_seating":True,
+                                           "free_entry":True,"hours":"24/7"})
+        self.assertEqual(self.host.call("POST",url+"/recommendations",{})[0],422)
+        now=datetime.now(timezone.utc).replace(microsecond=0)
+        when=(now+timedelta(days=1)).isoformat()
+        with patch.object(providers,"ORS_KEY",""),patch.object(providers,"VALHALLA",""),patch.object(
+                providers,"OVERPASS",""),patch.object(transit,"matrix",return_value={0:[35]}):
+            code, result=self.host.call("POST",url+"/recommendations",{
+                "scheduled_at":when,"indoor_only":True,"free_entry":True,"open_only":True})
+        self.assertEqual(code,200)
+        self.assertEqual(result["results"]["candidates"][0]["trips"][0],35)
+        self.assertTrue(result["results"]["candidates"][0]["openAtMeeting"])
+        new_when=(now+timedelta(days=2)).isoformat()
+        self.assertEqual(self.host.call("POST",url+"/finalize",{"when":new_when})[0],409)
+        self.assertEqual(self.host.call("POST",url+"/finalize",{"when":when})[0],200)
+        self.assertEqual(self.guest.call("PATCH",url+"/schedule",{"when":new_when})[0],403)
+        amended=self.host.call("PATCH",url+"/schedule",{"when":new_when})[1]["final"]
+        self.assertEqual(amended["when"],new_when)
+        self.assertIsNone(amended["departure"])
+        self.assertIn(b'SEQUENCE:1',self.guest.call("GET",url+"/calendar")[1])
+        status,new_room=self.host.call("POST",url+"/repeat",{})
+        self.assertEqual(status,201)
+        self.assertNotEqual(new_room["id"],room["id"])
+        self.assertNotEqual(new_room["invite"],room["invite"])
+        self.assertEqual(len(new_room["participants"]),2)
+        self.assertFalse(any(p["hasOrigin"] or p["ready"] for p in new_room["participants"]))
+        self.assertIsNone(new_room["final"])
+        self.assertTrue(new_room["template"]["indoorOnly"])
+        self.assertEqual(self.guest.call("GET","/api/v1/rooms/"+new_room["id"])[0],200)
 
     def test_otp_attempts_replay_and_guest_upgrade(self):
         room,url=self.create()

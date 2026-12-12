@@ -4,6 +4,7 @@ from datetime import datetime
 from zipfile import ZipFile
 
 from meethalf import transit
+from meethalf.venue_hours import opening_status
 
 
 class TransitTests(unittest.TestCase):
@@ -36,3 +37,21 @@ class TransitTests(unittest.TestCase):
         self.assertIsNone(transit.direct_journey(feed,origin,destination,now,datetime.fromisoformat("2026-12-15T10:20:00+05:30")))
         cancelled_date = datetime.fromisoformat("2026-12-14T09:30:00+05:30")
         self.assertIsNone(transit.direct_journey(feed,origin,destination,cancelled_date))
+
+    def test_reverse_routes_allow_transfers_only_with_boarding_time(self):
+        edges = [
+            (1800,2100,("last","today"),0,"Junction","East",True,True),
+            (900,1560,("first","today"),0,"West","Junction",True,True),
+            (1300,1690,("late","today"),0,"Too late","Junction",True,True),
+        ]
+        departures = transit.reachable_departures(edges,{"East":120},2300)
+        self.assertEqual(departures["West"],720)
+        self.assertNotIn("Too late",departures)
+
+
+class OpeningHoursTests(unittest.TestCase):
+    def test_weekly_rules_and_overnight_intervals(self):
+        self.assertTrue(opening_status("Mo-Fr 17:00-02:00",datetime(2026,12,19,1,0)))
+        self.assertFalse(opening_status("Mo-Fr 17:00-02:00",datetime(2026,12,19,2,0)))
+        self.assertIsNone(opening_status("Mo-Su 10:00-20:00; PH off",datetime(2026,12,19,11,0)))
+        self.assertTrue(opening_status("24/7",datetime(2026,12,19,11,0)))

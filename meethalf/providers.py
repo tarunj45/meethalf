@@ -115,6 +115,8 @@ def venue_details(tags):
     return {key: value[:240] for key, value in {
         "address": address, "website": website, "hours": tags.get("opening_hours"),
         "phone": tags.get("contact:phone") or tags.get("phone"),
+        "seats": tags.get("seats"), "indoorSeating": tags.get("indoor_seating"),
+        "outdoorSeating": tags.get("outdoor_seating"), "entryFee": tags.get("fee"), "entryCharge": tags.get("charge"),
     }.items() if value}
 
 
@@ -205,9 +207,13 @@ def openrouteservice_matrix(people, venues, distances=None):
     return matrix
 
 
+def search_speed(mode):
+    return SPEED.get(mode,15)
+
+
 def corridor_centers(people):
     points = [p["point"] for p in people]
-    weights = [1/SPEED[p["mode"]] for p in people]
+    weights = [1/search_speed(p["mode"]) for p in people]
     center = centroid(points, weights)
     a, b = max(((a, b) for i, a in enumerate(points) for b in points[i+1:]),
                key=lambda pair: haversine(*pair))
@@ -216,7 +222,7 @@ def corridor_centers(people):
     anchors = [center]
     if distance >= 2:
         anchors.extend(centroid([a,b], [weight, 1-weight]) for weight in (.7, .3))
-        if ORS_KEY and len(people) == 2 and people[0]["mode"] == people[1]["mode"]:
+        if ORS_KEY and len(people) == 2 and people[0]["mode"] in ORS_PROFILES and people[0]["mode"] == people[1]["mode"]:
             try:
                 coordinates = route(a,b,people[0]["mode"])["geometry"]["coordinates"]
                 track = [(lat,lon) for lon,lat in coordinates]
@@ -256,7 +262,7 @@ def recommend_inputs(people, manual, category=None, accessible=False, discover_v
                         key=lambda v: haversine(center,v["point"]))
         for v in nearby[:5]:
             shortlist[v["id"]] = v
-    found.sort(key=lambda v: max(haversine(p["point"], v["point"])/SPEED[p["mode"]] for p in people))
+    found.sort(key=lambda v: max(haversine(p["point"], v["point"])/search_speed(p["mode"]) for p in people))
     for v in found:
         if len(shortlist) >= 32:
             break
@@ -273,7 +279,8 @@ def recommend_inputs(people, manual, category=None, accessible=False, discover_v
             venues = with_costs(venues, people, distances)
         return venues, matrix, "openrouteservice · © OpenStreetMap contributors · no live traffic"
     if not VALHALLA:
-        matrix = [[haversine(p["point"], v["point"])*60/SPEED[p["mode"]] for v in venues] for p in people]
+        matrix = [[haversine(p["point"], v["point"])*60/SPEED[p["mode"]] if p["mode"] in SPEED else None
+                   for v in venues] for p in people]
         return with_costs(venues, people, distances), matrix, "Straight-line estimates · excludes roads, barriers and traffic"
 
     def location(point):

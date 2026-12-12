@@ -118,7 +118,8 @@ def indexed_venues(areas, now, category, accessible):
 def index_venues(conn, venues, now):
     if not POSTGRES or not execute(conn,"SELECT to_regclass('discovered_venues')").fetchone()[0]:
         return
-    public_keys = ("id","name","point","category","accessible","address","hours","website","phone")
+    public_keys = ("id","name","point","category","accessible","address","hours","website","phone",
+                   "seats","indoorSeating","outdoorSeating","entryFee","entryCharge")
     rows = [(v["id"],v["point"][1],v["point"][0],json.dumps({key:v[key] for key in public_keys if key in v}),now)
             for v in venues if v["id"].startswith("osm-") and not v.get("cachedVenue")]
     if rows:

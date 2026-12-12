@@ -20,12 +20,15 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import auth, demo, providers, storage, transit
 from .algorithms import intersect_availability, rank
+from .venue_hours import opening_status
 
 V1 = "/api/v1"
 WEB = Path(__file__).resolve().parent.parent / "web"
 COOKIE = auth.COOKIE
 MAX_PEOPLE = 16
 Mode = Literal["drive", "walk", "cycle"]
+RoomMode = Literal["drive", "walk", "cycle", "metro"]
+PLAN_HISTORY = 30*86400
 Preset = Literal["balanced", "fair", "total", "max"]
 Point = tuple[Annotated[float, Field(ge=-90, le=90)], Annotated[float, Field(ge=-180, le=180)]]
 Name = Annotated[str, Field(strip_whitespace=True, min_length=1, max_length=80)]
@@ -44,7 +47,7 @@ class Join(BaseModel):
 
 class Participant(BaseModel):
     point: Point | None = None
-    mode: Mode = "drive"
+    mode: RoomMode = "drive"
     limit: int | None = Field(None, ge=1, le=360)
     ready: bool = True
     consent: bool = False
@@ -78,6 +81,12 @@ class Options(BaseModel):
 
 class RoomOptions(Options):
     preset: Literal["balanced","fair","total","max","budget"] = "balanced"
+    scheduled_at: datetime | None = None
+    arrival_buffer: int = Field(5, ge=0, le=60)
+    venue_utc_offset: int = Field(0, ge=-720, le=840)
+    open_only: bool = False
+    indoor_only: bool = False
+    free_entry: bool = False
 
 
 class DemoRun(Options):
@@ -91,6 +100,9 @@ class Venue(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     point: Point
     accessible: bool | None = None
+    indoor_seating: bool | None = None
+    free_entry: bool | None = None
+    hours: str | None = Field(None, max_length=240)
     category: Literal["Café", "Restaurant", "Park", "Library", "Market", "Arts centre", "Shopping mall",
                       "Coworking space", "Entertainment", "Landmark", "Custom point"] = "Custom point"
 
@@ -132,6 +144,7 @@ class ProfileSettings(BaseModel):
 
 class SavedPlace(JourneyOrigin):
     label: Name
+    mode: RoomMode = "drive"
     limit: int | None = Field(None, ge=1, le=360)
 
 
@@ -362,10 +375,10 @@ def private_itinerary(final, identity):
             shift = timedelta(weeks=i)
             if first+shift >= now:
                 next_when = (first+shift).isoformat()
-                if departure:
+                if departure and (i == 0 or identity not in final.get("metroMembers", [])):
                     next_departure = (datetime.fromisoformat(departure)+shift).isoformat()
                 break
-    return {key: value for key, value in final.items() if key not in ("departures", "trips")} | {
+    return {key: value for key, value in final.items() if key not in ("departures", "trips", "metroMembers")} | {
         "departure": departure, "nextWhen": next_when, "nextDeparture": next_departure,
         "travelMinutes": final.get("trips", {}).get(identity),
     }
@@ -400,6 +413,7 @@ def public_room(room, identity):
     legacy = result and any(candidate["id"] == "center" for candidate in result["candidates"])
     return {key: room[key] for key in ("id", "title", "expires", "version", "manual", "closed")} | {
         "results": None if legacy else result, "votes": {} if legacy else room["votes"],
+        "template": room.get("template"),
         "currency": room.get("currency","INR"),
         "self": identity, "isHost": room["owner"] == identity, "participants": participants,
         "final": private_itinerary(room["final"], identity), "availability": availability}
@@ -508,6 +522,31 @@ def create_room(payload: Titled, request: Request, response: Response):
     return public_room(room, identity) | {"invite": invite}
 
 
+@app.post(V1 + "/rooms/{room_id}/repeat", status_code=201)
+def repeat_meeting(room_id: str, request: Request):
+    with storage.connect() as conn:
+        original, identity = authorized(conn,room_id,request)
+        require_host(original,identity)
+    auth.allow("create:" + (request.client.host if request.client else ""),15,3600)
+    token, new_id = secrets.token_urlsafe(32), str(uuid4())
+    with storage.connect(write=True) as conn:
+        original, identity = authorized(conn,room_id,request)
+        require_host(original,identity)
+        members = {ident: member(ident,p["name"]) | {"mode":p["mode"]}
+                   for ident,p in original["members"].items()}
+        settings = original.get("results") or original.get("template") or {}
+        final = original.get("final") or {}
+        template = {key:settings[key] for key in ("preset","category","wheelchair","openOnly","indoorOnly","freeEntry") if key in settings}
+        template.update({key:final[key] for key in ("duration","occurrences","arrivalBuffer") if key in final})
+        room = {"id":new_id,"title":original["title"],"owner":identity,"members":members,
+                "currency":original.get("currency","INR"),"expires":auth.now()+86400,
+                "version":1,"manual":original["manual"],"results":None,"votes":{},"final":None,
+                "closed":False,"template":template}
+        storage.execute(conn, "INSERT INTO rooms VALUES (?,?,?,?)",
+                        (new_id,auth.digest(token),room["expires"],json.dumps(room)))
+    return public_room(room,identity) | {"invite":token}
+
+
 @app.post(V1 + "/rooms/join")
 def join_room(payload: Join, request: Request, response: Response):
     auth.allow("join:" + (request.client.host if request.client else ""), 30, 900)
@@ -594,6 +633,8 @@ def set_origin(room_id: str, payload: Participant, request: Request):
         raise HTTPException(422, "Confirm consent before submitting your origin.")
     if payload.budget is not None and payload.cost_per_km is None:
         raise HTTPException(422, "Enter your cost per kilometre before setting a budget.")
+    if payload.mode == "metro" and (payload.budget is not None or payload.cost_per_km is not None):
+        raise HTTPException(422, "Metro fare data is unavailable. Clear the cost fields to use metro ranking.")
     with storage.connect(write=True) as conn:
         room, identity = authorized(conn, room_id, request)
         if not payload.point and (room["final"] or room["closed"]):
@@ -618,7 +659,10 @@ def add_venue(room_id: str, payload: Venue, request: Request):
         if len(room["manual"]) >= 10:
             raise HTTPException(409, "Up to ten manual venues can be added.")
         room["manual"].append({"id": uuid4().hex, "name": name(payload.name), "point": payload.point,
-                               "category": payload.category, "accessible": payload.accessible})
+                               "category": payload.category, "accessible": payload.accessible,
+                               "hours": payload.hours,
+                               "indoorSeating": "yes" if payload.indoor_seating else None,
+                               "entryFee": "no" if payload.free_entry else None})
         update(conn, room, invalidate=True)
     return public_room(room, identity)
 
@@ -659,6 +703,13 @@ def recommendations(room_id: str, options: RoomOptions, request: Request):
         if options.preset == "budget" and any(p.get("costPerKm") is None for p in participants):
             raise HTTPException(422, "Each participant needs to enter a transport cost per kilometre for budget ranking.")
         version = room["version"]
+    uses_metro = any(p["mode"]=="metro" for p in participants)
+    if (uses_metro or options.open_only) and not options.scheduled_at:
+        raise HTTPException(422, "Set the planned meeting time to compare metro journeys or opening hours.")
+    local_meeting = None
+    if options.scheduled_at:
+        validate_schedule(options.scheduled_at,1)
+        local_meeting = options.scheduled_at.astimezone(timezone(timedelta(minutes=options.venue_utc_offset)))
     auth.allow("rank:" + room_id, 12, 60)
     auth.allow("rank:global", 12, 60)
     discover_venues = bool(providers.OVERPASS)
@@ -672,6 +723,23 @@ def recommendations(room_id: str, options: RoomOptions, request: Request):
     venues, matrix, source = providers.recommend_inputs(
         participants, room["manual"], options.category, options.wheelchair, discover_venues,
         lambda areas: storage.indexed_venues(areas, auth.now(), options.category, options.wheelchair))
+    if uses_metro:
+        deadline = options.scheduled_at-timedelta(minutes=options.arrival_buffer)
+        try:
+            for index, row in transit.matrix(participants,venues,deadline,providers.cached_public).items():
+                matrix[index] = row
+        except transit.TransitUnavailable as exc:
+            raise HTTPException(503,str(exc)) from exc
+        source += " · scheduled metro with walking estimates"
+    for venue in venues:
+        if local_meeting:
+            venue["openAtMeeting"] = opening_status(venue.get("hours"),local_meeting)
+        if options.open_only and venue["openAtMeeting"] is not True:
+            venue["venueRejection"] = "Published hours do not confirm opening at the planned time"
+        elif options.indoor_only and venue.get("indoorSeating")!="yes":
+            venue["venueRejection"] = "Indoor seating unconfirmed"
+        elif options.free_entry and venue.get("entryFee")!="no":
+            venue["venueRejection"] = "Free entry unconfirmed"
     try:
         choices, rejected = rank(participants, venues, matrix, options.preset, options.weights,
                                  options.category, options.wheelchair)
@@ -684,7 +752,12 @@ def recommendations(room_id: str, options: RoomOptions, request: Request):
         storage.index_venues(conn, venues, auth.now())
         room["results"] = {"candidates": choices, "rejected": rejected, "source": source, "preset": options.preset,
                            "category": options.category, "wheelchair": options.wheelchair,
+                           "scheduledAt": options.scheduled_at.isoformat() if options.scheduled_at else None,
+                           "arrivalBuffer": options.arrival_buffer, "usesMetro": uses_metro,
+                           "openOnly": options.open_only, "indoorOnly":options.indoor_only,"freeEntry":options.free_entry,
                            "candidateCount": len(venues)}
+        room["template"] = {key:room["results"][key] for key in (
+            "preset","category","wheelchair","openOnly","indoorOnly","freeEntry","arrivalBuffer")}
         room["votes"] = {}
         update(conn, room)
     return public_room(room, identity)
@@ -707,7 +780,11 @@ def preview_journey(room_id: str, candidate_id: str, request: Request, rings: bo
     auth.allow("journey:" + identity, 12, 60)
     auth.allow("journey:global", 30, 60)
     if rings:
+        if person["mode"]=="metro":
+            raise HTTPException(422,"Travel-time rings are available for driving, walking and cycling.")
         return providers.time_rings(venue["point"], person["mode"])
+    if person["mode"]=="metro" and kind=="standard":
+        kind="transit"
     return personal_journey(person["point"],venue["point"],person["mode"],kind)
 
 
@@ -777,9 +854,7 @@ def vote(room_id: str, vote_: Vote, request: Request):
 
 @app.post(V1 + "/rooms/{room_id}/finalize")
 def finalize(room_id: str, payload: Finalize, request: Request):
-    now = datetime.now(timezone.utc)
-    if payload.when.utcoffset() is None or not (now < payload.when < now + timedelta(days=90)):
-        raise HTTPException(422, "Choose a future date and time within 90 days, with a time zone.")
+    now, last_start = validate_schedule(payload.when,payload.occurrences)
     with storage.connect(write=True) as conn:
         room, identity = authorized(conn, room_id, request)
         require_open(room)
@@ -792,23 +867,68 @@ def finalize(room_id: str, payload: Finalize, request: Request):
         if winner not in options:
             raise HTTPException(422, "Pick a venue from this recommendation run.")
         chosen = options[winner]
-        last_start = payload.when + timedelta(weeks=payload.occurrences-1)
-        if last_start >= now + timedelta(days=90):
-            raise HTTPException(422, "The last meeting must start within 90 days.")
+        timing = room["results"]
+        if (timing.get("usesMetro") or timing.get("openOnly")) and (
+                payload.when!=datetime.fromisoformat(timing["scheduledAt"]) or
+                timing.get("usesMetro") and payload.arrival_buffer!=timing["arrivalBuffer"]):
+            raise HTTPException(409,"Compare venues again with the new meeting time and arrival buffer.")
         room["final"] = {k: chosen[k] for k in ("id", "name", "point", "category")} | {
             "when": payload.when.astimezone(timezone.utc).isoformat(), "source": room["results"]["source"],
             "updated": now.isoformat(),
             "duration": payload.duration, "occurrences": payload.occurrences,
             "arrivalBuffer": payload.arrival_buffer,
+            "metroMembers": [ident for ident,p in room["members"].items() if p["mode"]=="metro"],
             "trips": dict(zip(room["members"], chosen["trips"], strict=True)),
             "departures": {person_id: (payload.when-timedelta(minutes=trip+payload.arrival_buffer)).astimezone(timezone.utc).isoformat()
                            for person_id, trip in zip(room["members"], chosen["trips"], strict=True)}}
         for person in room["members"].values():
             person.update(point=None, limit=None, availability=None, costPerKm=None, budget=None)
-        room["expires"] = max(room["expires"], int(last_start.timestamp()) + 86400)
+        room["expires"] = max(room["expires"], int(last_start.timestamp()) + PLAN_HISTORY)
         storage.execute(conn, "UPDATE rooms SET expires=? WHERE id=?", (room["expires"], room_id))
         update(conn, room)
     return public_room(room, identity)
+
+
+def validate_schedule(when, occurrences):
+    now = datetime.now(timezone.utc)
+    if when.utcoffset() is None or not now < when < now+timedelta(days=90):
+        raise HTTPException(422, "Choose a future date and time within 90 days, with a time zone.")
+    last = when+timedelta(weeks=occurrences-1)
+    if last>=now+timedelta(days=90):
+        raise HTTPException(422,"The last meeting must start within 90 days.")
+    return now,last
+
+
+@app.patch(V1 + "/rooms/{room_id}/schedule")
+def reschedule(room_id: str, payload: Finalize, request: Request):
+    now,last_start = validate_schedule(payload.when,payload.occurrences)
+    with storage.connect(write=True) as conn:
+        room,identity = authorized(conn,room_id,request)
+        require_host(room,identity)
+        final = room["final"]
+        if not final or room["closed"] or datetime.fromisoformat(final["when"])<=now:
+            raise HTTPException(409,"Only a finalized meeting that has yet to start can be rescheduled.")
+        if (not payload.candidate or payload.candidate==final["id"]) and (
+                payload.when==datetime.fromisoformat(final["when"]) and payload.duration==final.get("duration",60)
+                and payload.occurrences==final.get("occurrences",1) and payload.arrival_buffer==final.get("arrivalBuffer",5)):
+            return public_room(room,identity)
+        if payload.candidate and payload.candidate!=final["id"]:
+            chosen = candidates(room).get(payload.candidate)
+            if not chosen:
+                raise HTTPException(422,"Choose a venue from the prior comparison.")
+            final.update({key:chosen[key] for key in ("id","name","point","category")})
+            final["trips"] = {}
+        metro = set(final.get("metroMembers", []))
+        final["trips"] = {ident:minutes for ident,minutes in final.get("trips",{}).items() if ident not in metro}
+        final["departures"] = {ident:(payload.when-timedelta(minutes=minutes+payload.arrival_buffer)).astimezone(
+            timezone.utc).isoformat() for ident,minutes in final["trips"].items()}
+        final.update(when=payload.when.astimezone(timezone.utc).isoformat(),duration=payload.duration,
+                     occurrences=payload.occurrences,arrivalBuffer=payload.arrival_buffer,
+                     sequence=final.get("sequence",0)+1,updated=now.isoformat())
+        room["expires"] = int(last_start.timestamp())+PLAN_HISTORY
+        storage.execute(conn,"UPDATE rooms SET expires=? WHERE id=?",(room["expires"],room_id))
+        update(conn,room)
+    return public_room(room,identity)
 
 
 @app.post(V1 + "/rooms/{room_id}/close")
@@ -820,6 +940,7 @@ def close(room_id: str, request: Request):
         if room["final"]:
             if not room["final"].get("cancelled"):
                 room["final"]["updated"] = datetime.now(timezone.utc).isoformat()
+                room["final"]["sequence"] = room["final"].get("sequence",0)+1
             room["final"]["cancelled"] = True
             room["final"]["departures"] = {}
             room["final"].pop("trips", None)
@@ -892,7 +1013,7 @@ def ics_escape(value):
     return value.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
 
 
-def calendar_event(room_id, title, venue, when, duration=60, occurrences=1, cancelled=False, updated=None):
+def calendar_event(room_id, title, venue, when, duration=60, occurrences=1, cancelled=False, updated=None, sequence=0):
     start = datetime.fromisoformat(when).astimezone(timezone.utc)
     stamp = datetime.fromisoformat(updated).astimezone(timezone.utc) if updated else start
     lines = ["BEGIN:VEVENT", f"UID:{room_id}@meethalf.local", "DTSTAMP:"+stamp.strftime("%Y%m%dT%H%M%SZ"),
@@ -901,8 +1022,10 @@ def calendar_event(room_id, title, venue, when, duration=60, occurrences=1, canc
              "SUMMARY:"+ics_escape(title), "LOCATION:"+ics_escape(venue)]
     if occurrences > 1:
         lines.append(f"RRULE:FREQ=WEEKLY;COUNT={occurrences}")
+    if sequence or cancelled:
+        lines.append(f"SEQUENCE:{sequence or 1}")
     if cancelled:
-        lines.extend(["STATUS:CANCELLED", "SEQUENCE:1"])
+        lines.append("STATUS:CANCELLED")
     return [*lines, "END:VEVENT"]
 
 
@@ -924,7 +1047,7 @@ def calendar(room_id: str, request: Request):
     trip = itinerary(room_id, request)
     return Response(calendar_document(calendar_event(
         room_id, trip["title"], trip["name"], trip["when"], trip.get("duration", 60),
-        trip.get("occurrences", 1), trip.get("cancelled", False), trip.get("updated"))),
+        trip.get("occurrences", 1), trip.get("cancelled", False), trip.get("updated"), trip.get("sequence",0))),
                     media_type="text/calendar", headers={"Content-Disposition": 'attachment; filename="meethalf.ics"'})
 
 
@@ -980,7 +1103,7 @@ def calendar_feed(token: str):
         if identity in room["members"] and trip:
             events.extend(calendar_event(room["id"], room["title"], trip["name"], trip["when"],
                                          trip.get("duration",60), trip.get("occurrences",1),
-                                         trip.get("cancelled",False), trip.get("updated")))
+                                         trip.get("cancelled",False), trip.get("updated"), trip.get("sequence",0)))
     return Response(calendar_document(events), media_type="text/calendar", headers={
         "Content-Disposition": 'inline; filename="meethalf.ics"', "X-Robots-Tag": "noindex, nofollow"})
 

@@ -4,8 +4,9 @@ export const modes = {drive: 'Drive', cycle: 'Cycle', walk: 'Walk'};
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const time = n => Math.round(n) + ' min';
 export const heading = (title, description = '') => `<div class="page-heading"><h1>${t(title)}</h1>${description ? `<p>${t(description)}</p>` : ''}</div>`;
-export function modeOptions(current = 'drive') {
-  return Object.entries(modes).map(([value, label]) => `<option value="${value}" ${value === current ? 'selected' : ''}>${t(label)}</option>`).join('');
+export function modeOptions(current = 'drive', includeMetro=false) {
+  const choices=includeMetro ? {...modes,metro:'Metro'} : modes;
+  return Object.entries(choices).map(([value, label]) => `<option value="${value}" ${value === current ? 'selected' : ''}>${t(label)}</option>`).join('');
 }
 export async function api(path, data, method = data ? 'POST' : 'GET') {
   const options = {method, credentials:'same-origin'};
