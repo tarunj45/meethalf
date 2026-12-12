@@ -1,10 +1,11 @@
+import {currentLanguage,t} from './i18n.js';
 export const root = document.querySelector('#main');
 export const modes = {drive: 'Drive', cycle: 'Cycle', walk: 'Walk'};
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const time = n => Math.round(n) + ' min';
-export const heading = (title, description = '') => `<div class="page-heading"><h1>${title}</h1>${description ? `<p>${description}</p>` : ''}</div>`;
+export const heading = (title, description = '') => `<div class="page-heading"><h1>${t(title)}</h1>${description ? `<p>${t(description)}</p>` : ''}</div>`;
 export function modeOptions(current = 'drive') {
-  return Object.entries(modes).map(([value, label]) => `<option value="${value}" ${value === current ? 'selected' : ''}>${label}</option>`).join('');
+  return Object.entries(modes).map(([value, label]) => `<option value="${value}" ${value === current ? 'selected' : ''}>${t(label)}</option>`).join('');
 }
 export async function api(path, data, method = data ? 'POST' : 'GET') {
   const options = {method, credentials:'same-origin'};
@@ -23,7 +24,7 @@ export async function api(path, data, method = data ? 'POST' : 'GET') {
   return body;
 }
 export function status(element, message, error = false) {
-  element.textContent = message;
+  element.textContent = t(message);
   element.classList.toggle('error', error);
 }
 export async function submit(button, region, work) {
@@ -34,7 +35,7 @@ export async function submit(button, region, work) {
   catch (error) { status(region, error.message, true); }
   finally { button.disabled = false; }
 }
-export const presets = `<option value="balanced">Balanced</option><option value="fair">Smallest time difference</option><option value="max">Shortest longest trip</option><option value="total">Lowest total travel</option>`;
+export const presets = `<option value="balanced">${t('Balanced')}</option><option value="fair">${t('Smallest time difference')}</option><option value="max">${t('Shortest longest trip')}</option><option value="total">${t('Lowest total travel')}</option>`;
 export const locationText = point => point ? point.map(n => Number(n).toFixed(4)).join(', ') : '';
 let dateLocale;
 try { dateLocale=localStorage.getItem('meethalf-date-locale')==='hi' ? 'hi-IN' : undefined; } catch {}
@@ -42,7 +43,7 @@ export function preferDateLocale(locale) {
   dateLocale=locale==='hi' ? 'hi-IN' : undefined;
   try { localStorage.setItem('meethalf-date-locale',locale); } catch {}
 }
-export const dateText = value => new Date(value).toLocaleString(dateLocale, {dateStyle:'medium', timeStyle:'short'});
+export const dateText = value => new Date(value).toLocaleString(currentLanguage()==='hi' ? 'hi-IN' : dateLocale, {dateStyle:'medium', timeStyle:'short'});
 export function icon(name, size = 20) {
   const items = {
     pinpoint:'<path d="M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.6"/>',

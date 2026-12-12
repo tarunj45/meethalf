@@ -64,12 +64,26 @@ def initialize_profile_schema(conn):
                 execute(conn, f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
 
 
+def has_calendar_schema(conn):
+    if POSTGRES:
+        return bool(execute(conn, "SELECT to_regclass('calendar_feeds')").fetchone()[0])
+    return bool(execute(conn, "SELECT 1 FROM sqlite_master WHERE name='calendar_feeds'").fetchone())
+
+
+def initialize_calendar_schema(conn):
+    if not has_calendar_schema(conn):
+        run_migration(conn, "006_calendar_feeds.sql")
+        if POSTGRES:
+            execute(conn, "ALTER TABLE calendar_feeds ENABLE ROW LEVEL SECURITY")
+
+
 def migrate():
     with connect(write=True) as conn:
         portable = ("001_initial.sql", "003_socket_tickets.sql")
         for file in portable + (("002_postgis.sql", "004_lock_down_data_api.sql") if POSTGRES else ()):
             run_migration(conn, file)
         initialize_profile_schema(conn)
+        initialize_calendar_schema(conn)
 
 
 def get_room(conn, room_id):

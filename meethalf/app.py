@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import auth, demo, providers, storage
+from . import auth, demo, providers, storage, transit
 from .algorithms import intersect_availability, rank
 
 V1 = "/api/v1"
@@ -120,6 +120,10 @@ class JourneyOrigin(BaseModel):
     mode: Mode = "drive"
 
 
+class JourneyRequest(JourneyOrigin):
+    kind: Literal["standard","transit","traffic"] = "standard"
+
+
 class ProfileSettings(BaseModel):
     name: str = Field("", max_length=60)
     mode: Mode = "drive"
@@ -142,6 +146,9 @@ def maintain():
             storage.execute(conn, "DELETE FROM room_presence WHERE seen<?", (auth.now()-120,))
             storage.execute(conn, "DELETE FROM preferences WHERE identity LIKE 'guest-%' AND NOT EXISTS "
                             "(SELECT 1 FROM sessions WHERE sessions.identity=preferences.identity)")
+        if storage.has_calendar_schema(conn):
+            storage.execute(conn, "DELETE FROM calendar_feeds WHERE identity LIKE 'guest-%' AND NOT EXISTS "
+                            "(SELECT 1 FROM sessions WHERE sessions.identity=calendar_feeds.identity)")
 
 
 async def maintenance_loop():
@@ -279,7 +286,8 @@ def provider_status():
             "geocoding": bool(providers.GEOCODER or providers.ORS_KEY), "email": bool(os.getenv("SMTP_HOST")),
             "google": bool(auth.GOOGLE_ID and auth.GOOGLE_SECRET),
             "roadGeometry": bool(providers.ORS_KEY), "weather": bool(providers.WEATHER_URL),
-            "googleMapsKey": providers.GOOGLE_MAPS_KEY or None}
+            "googleMapsKey": providers.GOOGLE_MAPS_KEY or None,
+            "liveTraffic": bool(providers.TOMTOM_KEY), "transitCities": [feed[0] for feed in transit.FEEDS]}
 
 
 @app.post(V1 + "/geocoding/search")
@@ -687,7 +695,8 @@ def candidates(room):
 
 
 @app.get(V1 + "/rooms/{room_id}/journey/{candidate_id}")
-def preview_journey(room_id: str, candidate_id: str, request: Request, rings: bool = False):
+def preview_journey(room_id: str, candidate_id: str, request: Request, rings: bool = False,
+                    kind: Literal["standard","transit","traffic"] = "standard"):
     with storage.connect() as conn:
         room, identity = authorized(conn, room_id, request)
         require_open(room)
@@ -699,11 +708,25 @@ def preview_journey(room_id: str, candidate_id: str, request: Request, rings: bo
     auth.allow("journey:global", 30, 60)
     if rings:
         return providers.time_rings(venue["point"], person["mode"])
-    return providers.route(person["point"], venue["point"], person["mode"])
+    return personal_journey(person["point"],venue["point"],person["mode"],kind)
+
+
+def personal_journey(origin, destination, mode, kind, arrival_by=None):
+    if kind == "transit":
+        try:
+            return transit.journey(origin,destination,arrival_by,providers.cached_public)
+        except transit.TransitUnavailable as exc:
+            raise HTTPException(422,str(exc)) from exc
+    if kind == "traffic":
+        if not providers.TOMTOM_KEY:
+            raise HTTPException(503,"Live traffic needs a free TomTom routing key.")
+        auth.allow("traffic:global:day",250,86400)
+        return providers.traffic_route(origin,destination)
+    return providers.route(origin,destination,mode)
 
 
 @app.post(V1 + "/rooms/{room_id}/journey")
-def finalized_journey(room_id: str, payload: JourneyOrigin, request: Request):
+def finalized_journey(room_id: str, payload: JourneyRequest, request: Request):
     with storage.connect() as conn:
         room, identity = authorized(conn, room_id, request)
         final = room["final"]
@@ -711,7 +734,13 @@ def finalized_journey(room_id: str, payload: JourneyOrigin, request: Request):
         raise HTTPException(409, "The meeting needs an active finalized venue.")
     auth.allow("journey:" + identity, 12, 60)
     auth.allow("journey:global", 30, 60)
-    return providers.route(payload.point, final["point"], payload.mode)
+    arrival_by = None
+    if payload.kind == "transit":
+        next_when = private_itinerary(final,identity)["nextWhen"]
+        if not next_when:
+            raise HTTPException(409,"There is no upcoming meeting to plan a metro trip for.")
+        arrival_by = datetime.fromisoformat(next_when)-timedelta(minutes=final.get("arrivalBuffer",5))
+    return personal_journey(payload.point,final["point"],payload.mode,payload.kind,arrival_by)
 
 
 @app.get(V1 + "/rooms/{room_id}/forecast")
@@ -768,6 +797,7 @@ def finalize(room_id: str, payload: Finalize, request: Request):
             raise HTTPException(422, "The last meeting must start within 90 days.")
         room["final"] = {k: chosen[k] for k in ("id", "name", "point", "category")} | {
             "when": payload.when.astimezone(timezone.utc).isoformat(), "source": room["results"]["source"],
+            "updated": now.isoformat(),
             "duration": payload.duration, "occurrences": payload.occurrences,
             "arrivalBuffer": payload.arrival_buffer,
             "trips": dict(zip(room["members"], chosen["trips"], strict=True)),
@@ -788,6 +818,8 @@ def close(room_id: str, request: Request):
         require_host(room, identity)
         room["closed"] = True
         if room["final"]:
+            if not room["final"].get("cancelled"):
+                room["final"]["updated"] = datetime.now(timezone.utc).isoformat()
             room["final"]["cancelled"] = True
             room["final"]["departures"] = {}
             room["final"].pop("trips", None)
@@ -860,11 +892,10 @@ def ics_escape(value):
     return value.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
 
 
-def calendar_body(room_id, title, venue, when, duration=60, occurrences=1, cancelled=False):
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+def calendar_event(room_id, title, venue, when, duration=60, occurrences=1, cancelled=False, updated=None):
     start = datetime.fromisoformat(when).astimezone(timezone.utc)
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//MeetHalf//Meeting Passport//EN",
-             "BEGIN:VEVENT", f"UID:{room_id}@meethalf.local", "DTSTAMP:"+stamp,
+    stamp = datetime.fromisoformat(updated).astimezone(timezone.utc) if updated else start
+    lines = ["BEGIN:VEVENT", f"UID:{room_id}@meethalf.local", "DTSTAMP:"+stamp.strftime("%Y%m%dT%H%M%SZ"),
              "DTSTART:"+start.strftime("%Y%m%dT%H%M%SZ"),
              "DTEND:"+(start+timedelta(minutes=duration)).strftime("%Y%m%dT%H%M%SZ"),
              "SUMMARY:"+ics_escape(title), "LOCATION:"+ics_escape(venue)]
@@ -872,7 +903,12 @@ def calendar_body(room_id, title, venue, when, duration=60, occurrences=1, cance
         lines.append(f"RRULE:FREQ=WEEKLY;COUNT={occurrences}")
     if cancelled:
         lines.extend(["STATUS:CANCELLED", "SEQUENCE:1"])
-    lines.extend(["END:VEVENT", "END:VCALENDAR"])
+    return [*lines, "END:VEVENT"]
+
+
+def calendar_document(events):
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//MeetHalf//Meeting Passport//EN",
+             "CALSCALE:GREGORIAN", "X-WR-CALNAME:MeetHalf", *events, "END:VCALENDAR"]
     folded = []
     for line in lines:
         while len(line.encode()) > 75:
@@ -886,9 +922,67 @@ def calendar_body(room_id, title, venue, when, duration=60, occurrences=1, cance
 @app.get(V1 + "/rooms/{room_id}/calendar")
 def calendar(room_id: str, request: Request):
     trip = itinerary(room_id, request)
-    return Response(calendar_body(room_id, trip["title"], trip["name"], trip["when"], trip.get("duration", 60),
-                                  trip.get("occurrences", 1), trip.get("cancelled", False)),
+    return Response(calendar_document(calendar_event(
+        room_id, trip["title"], trip["name"], trip["when"], trip.get("duration", 60),
+        trip.get("occurrences", 1), trip.get("cancelled", False), trip.get("updated"))),
                     media_type="text/calendar", headers={"Content-Disposition": 'attachment; filename="meethalf.ics"'})
+
+
+@app.get(V1 + "/calendar/subscription")
+def calendar_status(request: Request):
+    with storage.connect() as conn:
+        identity = profile_identity(conn, request)
+        subscribed = storage.has_calendar_schema(conn) and storage.execute(
+            conn, "SELECT 1 FROM calendar_feeds WHERE identity=?", (identity,)).fetchone() is not None
+    return {"active": subscribed}
+
+
+@app.post(V1 + "/calendar/subscription")
+def new_calendar_subscription(request: Request):
+    with storage.connect(write=True) as conn:
+        identity = profile_identity(conn, request)
+        storage.initialize_calendar_schema(conn)
+        token = secrets.token_urlsafe(32)
+        storage.execute(conn, "INSERT INTO calendar_feeds VALUES (?,?) ON CONFLICT(identity) "
+                        "DO UPDATE SET token_hash=excluded.token_hash", (identity,auth.digest(token)))
+    origin = auth.PUBLIC_ORIGIN or str(request.base_url).rstrip("/")
+    return {"url": origin + V1 + "/calendar/feed/" + token + ".ics"}
+
+
+@app.delete(V1 + "/calendar/subscription")
+def stop_calendar_subscription(request: Request):
+    with storage.connect(write=True) as conn:
+        identity = profile_identity(conn, request)
+        if storage.has_calendar_schema(conn):
+            storage.execute(conn, "DELETE FROM calendar_feeds WHERE identity=?", (identity,))
+    return {"active": False}
+
+
+@app.get(V1 + "/calendar/feed/{token}.ics", include_in_schema=False)
+def calendar_feed(token: str):
+    if len(token) != 43 or not token.isascii() or not all(c.isalnum() or c in "_-" for c in token):
+        raise HTTPException(404, "Calendar subscription unavailable.")
+    with storage.connect() as conn:
+        row = storage.execute(conn, "SELECT identity FROM calendar_feeds WHERE token_hash=?",
+                              (auth.digest(token),)).fetchone() if storage.has_calendar_schema(conn) else None
+        if not row:
+            raise HTTPException(404, "Calendar subscription unavailable.")
+        identity = row[0]
+        if auth.is_guest(identity) and not storage.execute(
+                conn, "SELECT 1 FROM sessions WHERE identity=? AND expires>?", (identity,auth.now())).fetchone():
+            raise HTTPException(404, "Calendar subscription unavailable.")
+        rooms = storage.execute(conn, "SELECT data FROM rooms WHERE expires>? ORDER BY expires DESC",
+                                (auth.now()-86400,)).fetchall()
+    events = []
+    for (raw,) in rooms:
+        room = json.loads(raw)
+        trip = room["final"]
+        if identity in room["members"] and trip:
+            events.extend(calendar_event(room["id"], room["title"], trip["name"], trip["when"],
+                                         trip.get("duration",60), trip.get("occurrences",1),
+                                         trip.get("cancelled",False), trip.get("updated")))
+    return Response(calendar_document(events), media_type="text/calendar", headers={
+        "Content-Disposition": 'inline; filename="meethalf.ics"', "X-Robots-Tag": "noindex, nofollow"})
 
 
 def get_version(room_id, request):

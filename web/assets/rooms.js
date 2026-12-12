@@ -3,6 +3,7 @@ import { choicesHtml, receipt } from './demo.js';
 import { backendOrigin } from './hosting.js';
 import { createStreetMap } from './street-map.js';
 import { createGoogleMap } from './google-map.js';
+import {t} from './i18n.js';
 
 const go = path => location.assign(path);
 const claims = () => api('/auth/me');
@@ -46,8 +47,8 @@ function drawRadar(canvas, venue, candidates) {
 
 export async function roomsPage() {
   root.innerHTML = `<div class="wrap article">${heading('Your meetings','Open a room or start a new plan.')}
-    <div class="actions"><a class="button primary" href="/meetings/new">Create a meeting ${icon('up',15)}</a><a class="button outline" href="/login" id="sign-in">Sign in</a><button type="button" class="button outline" id="sign-out" hidden>Sign out</button></div>
-    <p class="status" id="rooms-status" role="status">Loading meetings…</p><div id="room-list"></div><div id="preferences"></div>
+    <div class="actions"><a class="button primary" href="/meetings/new">${t('Create a meeting')} ${icon('up',15)}</a><a class="button outline" href="/login" id="sign-in">${t('Sign in')}</a><button type="button" class="button outline" id="sign-out" hidden>${t('Sign out')}</button></div>
+    <p class="status" id="rooms-status" role="status">${t('Loading meetings…')}</p><div id="room-list"></div><div id="preferences"></div>
     <a class="text-link" href="/settings/privacy" id="account-privacy" hidden>Account privacy</a>
     </div>`;
   const region=root.querySelector('#rooms-status');
@@ -68,10 +69,10 @@ export async function roomsPage() {
         ['Active rooms',list.filter(r=>!r.closed && !r.final)],
         ['Recent meetings',list.filter(r=>r.closed || (r.final && !r.final.nextWhen))]
       ];
-      root.querySelector('#room-list').innerHTML=groups.filter(([,items])=>items.length).map(([title,items])=>`<h2>${title}</h2>
+      root.querySelector('#room-list').innerHTML=groups.filter(([,items])=>items.length).map(([title,items])=>`<h2>${t(title)}</h2>
         ${items.map(r=>`<a class="room-card" href="/meetings/${esc(r.id)}">
         <span><strong>${esc(r.title)}</strong>${r.final ? `<small>${esc(dateText(r.final.nextWhen || r.final.when))} · ${esc(r.final.name)}</small>` : ''}</span>
-        <span>${r.final?.cancelled ? 'Cancelled' : r.closed ? 'Closed' : r.final ? 'Finalized' : 'Resume'} ↗</span></a>`).join('')}`).join('');
+        <span>${t(r.final?.cancelled ? 'Cancelled' : r.closed ? 'Closed' : r.final ? 'Finalized' : 'Resume')} ↗</span></a>`).join('')}`).join('');
     };
     drawMeetings();
     if (user.signedIn || user.guest) {
@@ -79,11 +80,11 @@ export async function roomsPage() {
       preferDateLocale(settings.locale);
       drawMeetings();
       const panel=root.querySelector('#preferences');
-      panel.innerHTML=`<details class="panel room-settings"><summary>Profile and saved places</summary>
-        <form class="form"><label>Default display name<input name="name" maxlength="60" value="${esc(settings.name || user.name)}"></label>
-        <label>Preferred transport<select name="mode">${modeOptions(settings.mode)}</select></label>
-        <label>Date format<select name="locale"><option value="en">Device default</option><option value="hi">Hindi (India)</option></select></label>
-        <button class="button outline small">Save preferences</button></form><div id="dashboard-places"></div></details>`;
+      panel.innerHTML=`<details class="panel room-settings"><summary>${t('Profile and saved places')}</summary>
+        <form class="form"><label>${t('Default display name')}<input name="name" maxlength="60" value="${esc(settings.name || user.name)}"></label>
+        <label>${t('Preferred transport')}<select name="mode">${modeOptions(settings.mode)}</select></label>
+        <label>${t('Date format')}<select name="locale"><option value="en">Device default</option><option value="hi">Hindi (India)</option></select></label>
+        <button class="button outline small">${t('Save preferences')}</button></form><div id="dashboard-places"></div></details>`;
       const form=panel.querySelector('form');
       form.elements.locale.value=settings.locale;
       form.addEventListener('submit',event=>{
@@ -110,17 +111,65 @@ export async function roomsPage() {
         });
       });
       showPlaces(settings.places);
+      await wireCalendarSync(panel,region);
     }
   } catch (error) { status(region,error.message,true); }
 }
 
+async function wireCalendarSync(panel, region) {
+  const path='/calendar/subscription';
+  const initial=await api(path);
+  const details=document.createElement('details');
+  details.className='panel room-settings';
+  details.id='calendar-sync';
+  details.open=location.hash==='#calendar-sync';
+  panel.append(details);
+  if (details.open) details.scrollIntoView({block:'start'});
+  let active=initial.active, url='';
+  const draw=()=>{
+    details.innerHTML=`<summary>${t('Calendar sync')}</summary>
+      <p class="state-note">${t('Subscribe from Google Calendar, Apple Calendar or Outlook. Calendar apps choose when to refresh.')}</p>
+      <p class="state-note">${t('Anyone with the link can see meeting titles, times and venues. Keep the link private.')}</p>
+      <div class="actions"><button type="button" class="button outline small" data-calendar="create">${t(active?'Replace subscription link':'Create subscription link')}</button>
+      ${active ? `<button type="button" class="button outline small" data-calendar="revoke">${t('Turn off calendar sync')}</button>` : ''}</div>
+      ${url ? `<label class="field below">${t('Private calendar URL')}<input type="url" readonly value="${esc(url)}"></label>
+        <div class="actions"><button type="button" class="button outline small" data-calendar="copy">${t('Copy subscription link')}</button>
+        <a class="button outline small" href="${esc(url.replace(/^https?:/,'webcal:'))}">${t('Open in calendar app')}</a></div>` : ''}`;
+  };
+  details.addEventListener('click',event=>{
+    const button=event.target.closest('[data-calendar]');
+    if (!button) return;
+    const action=button.dataset.calendar;
+    if (action==='create' && active && !confirm(t('Replace the link? Existing calendar subscriptions will stop updating.'))) return;
+    submit(button,region,async()=>{
+      if (action==='copy') {
+        await navigator.clipboard.writeText(url);
+        status(region,'Calendar link copied.');
+        return;
+      }
+      if (action==='revoke') {
+        await api(path,{},'DELETE');
+        active=false;
+        url='';
+        status(region,'Calendar sync is off.');
+      } else {
+        url=(await api(path,{})).url;
+        active=true;
+      }
+      draw();
+      details.querySelector('[data-calendar='+ (url ? 'copy' : 'create')+']')?.focus();
+    });
+  });
+  draw();
+}
+
 export function createForm() {
   return `<form id="create-room" class="form" method="post">
-    <label>Meeting name<input name="title" placeholder="Saturday coffee" required maxlength="100"></label>
-    <label>Your display name<input name="name" autocomplete="nickname" required maxlength="60"></label>
+    <label>${t('Meeting name')}<input name="title" placeholder="Saturday coffee" required maxlength="100"></label>
+    <label>${t('Your display name')}<input name="name" autocomplete="nickname" required maxlength="60"></label>
     <details class="room-settings"><summary>Budget currency</summary><label>Room currency
       <select name="currency"><option>INR</option><option>USD</option><option>EUR</option><option>GBP</option></select></label></details>
-    <button class="button primary">Create room ${icon('arrow',16)}</button></form>
+    <button class="button primary">${t('Create room')} ${icon('arrow',16)}</button></form>
     <p class="status" id="create-status" role="status"></p><p class="state-note">Start without an account. Return to your guest meetings from this browser.</p>`;
 }
 
@@ -162,8 +211,8 @@ export function createPage() {
 
 export function joinPage(token) {
   root.innerHTML=`<div class="wrap article">${heading('Join a meeting','Enter a display name to accept your invitation.')}
-    <div class="auth-card"><form id="join-room" class="form" method="post"><label>Your display name<input name="name" required maxlength="60" autocomplete="nickname"></label>
-    <button class="button primary">Join meeting ${icon('arrow',16)}</button></form><p class="status" role="status"></p></div></div>`;
+    <div class="auth-card"><form id="join-room" class="form" method="post"><label>${t('Your display name')}<input name="name" required maxlength="60" autocomplete="nickname"></label>
+    <button class="button primary">${t('Join meeting')} ${icon('arrow',16)}</button></form><p class="status" role="status"></p></div></div>`;
   const form=root.querySelector('form'), region=root.querySelector('.status');
   form.addEventListener('submit',event=>{
     event.preventDefault();
@@ -174,29 +223,40 @@ export function joinPage(token) {
   });
 }
 
-function passport(room) {
+function mapLinks(point) {
+  const target=encodeURIComponent(point.join(','));
+  return `<a class="button outline small" href="https://www.google.com/maps/dir/?api=1&amp;travelmode=transit&amp;destination=${target}" target="_blank" rel="noopener noreferrer">${t('Transit in Google Maps')} ↗</a>
+    <a class="button outline small" href="https://www.google.com/maps/@?api=1&amp;map_action=map&amp;layer=traffic&amp;zoom=13&amp;center=${target}" target="_blank" rel="noopener noreferrer">${t('Traffic in Google Maps')} ↗</a>`;
+}
+
+function passport(room, providers) {
   if (!room.final) return '<p class="state-note">The Meeting Passport is available when the host finalizes a venue and time.</p>';
   const position = room.final.point.map(Number).join(',');
   const arrivalBuffer=room.final.arrivalBuffer ?? 5;
   const next=room.final.nextWhen;
   const departure=room.final.nextDeparture;
-  return `<section class="panel passport"><h2>Meeting Passport</h2><p><strong>${esc(room.final.name)}</strong><br>${esc(dateText(next || room.final.when))}</p>
+  return `<section class="panel passport"><h2>${t('Meeting Passport')}</h2><p><strong>${esc(room.final.name)}</strong><br>${esc(dateText(next || room.final.when))}</p>
     ${room.final.cancelled ? '<p role="status">This meeting was cancelled.</p>' : `<p>${room.final.duration || 60} minutes${room.final.occurrences > 1 ? ` · ${room.final.occurrences} weekly meetings (fixed UTC time)` : ''}</p>
-    ${next && departure ? `<ol class="departure-timeline"><li>Leave at <strong>${esc(dateText(departure))}</strong></li>
+    ${next && departure ? `<ol class="departure-timeline"><li>${t('Leave at')} <strong>${esc(dateText(departure))}</strong></li>
     ${room.final.travelMinutes != null ? `<li>Allow about ${Math.ceil(room.final.travelMinutes)} minutes for travel</li>` : ''}
-    <li>Arrive at <strong>${esc(dateText(Date.parse(next)-arrivalBuffer*60000))}</strong></li></ol>` : ''}`}
+    <li>${t('Arrive at')} <strong>${esc(dateText(Date.parse(next)-arrivalBuffer*60000))}</strong></li></ol>` : ''}`}
     <p class="state-note">${esc(room.final.source)}</p>
-    <div class="actions"><a class="button primary small" href="/api/v1/rooms/${esc(room.id)}/calendar">Download calendar</a>
+    <div class="actions"><a class="button primary small" href="/api/v1/rooms/${esc(room.id)}/calendar">${t('Download calendar')}</a>
+    <a class="button outline small" href="/meetings#calendar-sync">${t('Calendar sync')}</a>
     <a class="button outline small" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(position)}" target="_blank" rel="noopener noreferrer">Open in Google Maps ↗</a>
     <button class="button outline small" type="button" data-action="passport-qr">Itinerary QR</button>
-    <button class="button outline small" type="button" data-action="share-passport">Share meeting details</button>
+    <button class="button outline small" type="button" data-action="share-passport">${t('Share meeting details')}</button>
     ${room.isHost && !room.closed ? '<button class="button outline small" type="button" data-action="close">Cancel meeting</button>' : ''}
     </div><div data-qr-output></div>
-    ${room.final.cancelled ? '' : `<details class="room-settings"><summary>Get directions</summary>
-      <label>Transport<select id="passport-mode">${modeOptions(room.participants.find(p=>p.id===room.self)?.mode)}</select></label>
+    ${room.final.cancelled ? '' : `<details class="room-settings"><summary>${t('Get directions')}</summary>
+      <label class="field">${t('Route type')}<select id="passport-kind">
+        <option value="standard">${t('Road route')}</option><option value="transit">${t('Metro timetable')}</option>
+        ${providers.liveTraffic ? `<option value="traffic">${t('Live traffic')}</option>` : ''}</select></label>
+      <label>${t('Transport')}<select id="passport-mode">${modeOptions(room.participants.find(p=>p.id===room.self)?.mode)}</select></label>
       <div class="controls"><label>Starting latitude<input id="passport-lat" type="number" min="-90" max="90" step="any" placeholder="Use current location"></label>
       <label>Starting longitude<input id="passport-lon" type="number" min="-180" max="180" step="any" placeholder="Use current location"></label></div>
-      <button type="button" class="button outline small" data-action="final-directions">Find my route</button></details>
+      <button type="button" class="button outline small" data-action="final-directions">${t('Find my route')}</button>
+      <div class="actions below">${mapLinks(room.final.point)}</div></details>
       <div id="forecast-control"></div>`}</section>`;
 }
 
@@ -211,49 +271,49 @@ export async function roomPage(id, tab) {
   try { invitation=sessionStorage.getItem('meethalf-invite:'+id)||''; } catch {}
   root.innerHTML=`<div class="wrap workbench">
     <div class="page-heading"><a class="text-link" href="/meetings">${icon('left',15)} My meetings</a><h1 id="room-title">Opening meeting…</h1></div>
-    <div class="strip"><span class="room-status micro" id="connection">Connecting</span><span class="state-note" id="room-context"></span></div>
+    <div class="strip"><span class="room-status micro" id="connection">${t('Connecting')}</span><span class="state-note" id="room-context"></span></div>
     <p class="status" id="room-status" role="status"></p>
     <div class="work-grid"><div>
-      <div class="strip"><h2>Meeting map</h2><span class="state-note" id="map-credit">Street data © OpenStreetMap contributors</span></div>
+      <div class="strip"><h2>${t('Meeting map')}</h2><span class="state-note" id="map-credit">Street data © OpenStreetMap contributors</span></div>
       <div id="street-panel">
         <div class="street-map" id="street-map" aria-label="Interactive street map"></div>
-        <button type="button" class="button outline small" data-action="street" hidden>Retry street map</button>
+        <button type="button" class="button outline small" data-action="street" hidden>${t('Retry street map')}</button>
         <div class="actions below" id="street-picks">
-          <button type="button" class="button outline small" data-action="pin-origin">Place my origin</button>
-          <button type="button" class="button outline small" data-action="pin-venue" hidden>Place a venue</button>
+          <button type="button" class="button outline small" data-action="pin-origin">${t('Place my origin')}</button>
+          <button type="button" class="button outline small" data-action="pin-venue" hidden>${t('Place a venue')}</button>
         </div><p class="status" role="status" id="street-status"></p>
       </div>
       <div id="journey-details" class="below" aria-live="polite"></div>
       <div class="below" id="passport"></div><div class="below" id="room-host"></div></div>
     <div class="panel">
-      <h2>Participants</h2><ul id="room-people" class="people"></ul>
-      <button type="button" class="button outline small" data-action="leave" hidden>Leave meeting</button>
-      <details class="room-settings" open id="origin-section" hidden><summary>Your private starting point</summary>
+      <h2>${t('Participants')}</h2><ul id="room-people" class="people"></ul>
+      <button type="button" class="button outline small" data-action="leave" hidden>${t('Leave meeting')}</button>
+      <details class="room-settings" open id="origin-section" hidden><summary>${t('Your private starting point')}</summary>
       <form class="form" id="start-form" method="post"><div class="controls">
-      <label>Latitude<input name="lat" type="number" step="any" min="-90" max="90" required></label>
-      <label>Longitude<input name="lon" type="number" step="any" min="-180" max="180" required></label>
-      <label>Transport<select name="mode" aria-label="Transport">${modeOptions()}</select></label>
+      <label>${t('Latitude')}<input name="lat" type="number" step="any" min="-90" max="90" required></label>
+      <label>${t('Longitude')}<input name="lon" type="number" step="any" min="-180" max="180" required></label>
+      <label>${t('Transport')}<select name="mode" aria-label="Transport">${modeOptions()}</select></label>
       <label>Maximum minutes<input name="limit" type="number" min="1" max="360" placeholder="Any"></label></div>
       <details class="room-settings"><summary>Transport budget</summary><div class="controls">
       <label>Estimated cost per km (<span data-room-currency></span>)<input name="cost" type="number" min="0" max="100000" step="0.01"></label>
       <label>Maximum one-way cost (<span data-room-currency></span>)<input name="budget" type="number" min="0" max="1000000" step="0.01"></label></div>
       <p class="state-note">Use your own rate. Estimates cover transport only.</p></details>
       <div class="actions"><button type="button" class="button outline small" data-action="position">${icon('pinpoint',15)} Use my location</button>
-      <button type="button" class="button outline small" data-action="clear">Clear origin</button>
+      <button type="button" class="button outline small" data-action="clear">${t('Clear origin')}</button>
       <button type="button" class="button outline small" data-action="reverse" hidden>Look up address at pin</button></div>
       <label class="check"><input name="consent" type="checkbox" required> Use my origin for this meeting’s travel estimates.</label>
-      <button class="button primary">Save origin and mark ready</button></form>
-      <form class="form" id="geocode-form" method="post" hidden><label>Find an address<input name="address" maxlength="180" required minlength="3"></label><button class="button outline small">Search address</button><div id="geocode-options"></div></form>
+      <button class="button primary">${t('Save origin and mark ready')}</button></form>
+      <form class="form" id="geocode-form" method="post" hidden><label>${t('Find an address')}<input name="address" maxlength="180" required minlength="3"></label><button class="button outline small">${t('Search address')}</button><div id="geocode-options"></div></form>
       <form class="form" id="saved-origin-form" method="post"><label>Place name<input name="label" maxlength="60" required placeholder="Home"></label>
       <div class="actions"><button class="button outline small">Save my private place</button></div>
       <div id="saved-origins"></div></form>
       </details><p class="state-note" id="origin-retention" hidden>Starting points were cleared when the room closed for changes.</p>
-      <details class="room-settings" id="schedule-panel" hidden><summary>Find a time that works</summary>
+      <details class="room-settings" id="schedule-panel" hidden><summary>${t('Find a time that works')}</summary>
         <form class="form" id="availability-form" method="post">
           <div id="availability-windows"></div>
-          <div class="actions"><button class="button outline small">Save availability</button>
-            <button type="button" class="button outline small" data-action="add-window">Add time window</button>
-            <button type="button" class="button outline small" data-action="clear-availability">Clear availability</button></div>
+          <div class="actions"><button class="button outline small">${t('Save availability')}</button>
+            <button type="button" class="button outline small" data-action="add-window">${t('Add time window')}</button>
+            <button type="button" class="button outline small" data-action="clear-availability">${t('Clear availability')}</button></div>
         </form><div id="availability-summary" aria-live="polite"></div>
       </details>
       <div id="room-results"></div></div></div></div>`;
@@ -290,7 +350,7 @@ export async function roomPage(id, tab) {
 
   function renderForecastControl() {
     const forecast=root.querySelector('#forecast-control');
-    if (forecast && providerInfo.weather) forecast.innerHTML=`<button type="button" class="button outline small" data-action="forecast">Check venue weather</button>
+    if (forecast && providerInfo.weather) forecast.innerHTML=`<button type="button" class="button outline small" data-action="forecast">${t('Check venue weather')}</button>
       <p class="state-note" id="venue-forecast" aria-live="polite"></p>`;
   }
 
@@ -339,7 +399,7 @@ export async function roomPage(id, tab) {
   function renderHost() {
     if (!room.isHost || locked()) {
       host.innerHTML=room.isHost && room.closed && !room.final ?
-        '<button class="button outline" type="button" data-action="reopen">Reopen room</button>' : '';
+        `<button class="button outline" type="button" data-action="reopen">${t('Reopen room')}</button>` : '';
       return;
     }
     const selection=host.querySelector('[name=preset]')?.value || room.results?.preset || 'balanced';
@@ -352,32 +412,32 @@ export async function roomPage(id, tab) {
     const arrivalBuffer=host.querySelector('[name=arrival_buffer]')?.value ?? 5;
     const venueOpen=host.querySelector('details')?.open;
     const existingVenue = Object.fromEntries(new FormData(host.querySelector('#venue-form') || document.createElement('form')));
-    host.innerHTML=`<section class="panel"><h2>Host controls</h2>
+    host.innerHTML=`<section class="panel"><h2>${t('Host controls')}</h2>
       <div class="actions"><button type="button" class="button outline small" data-action="invite">${invitation?'Replace invitation':'Create invitation'}</button>
       ${invitation ? '<button type="button" class="button outline small" data-action="copy">Copy invitation</button><button type="button" class="button outline small" data-action="invite-qr">Invitation QR</button>' : ''}
-      <button type="button" class="button outline small" data-action="close">Close room</button></div>
+      <button type="button" class="button outline small" data-action="close">${t('Close room')}</button></div>
       ${invitation?`<p class="invite"><a href="${esc(inviteLink())}">${esc(inviteLink())}</a></p><div data-qr-output></div>`:''}
-      <form class="form" id="rename-form" method="post"><label>Meeting name<input name="title" required maxlength="100" value="${esc(room.title)}"></label>
+      <form class="form" id="rename-form" method="post"><label>${t('Meeting name')}<input name="title" required maxlength="100" value="${esc(room.title)}"></label>
       <button class="button outline small">Rename room</button></form>
       <details class="room-settings" ${venueOpen ? 'open' : ''}><summary>Add a venue by coordinates</summary>
       <form class="form" id="venue-form" method="post"><label>Venue name<input name="name" required maxlength="80" value="${esc(existingVenue.name)}"></label>
-      <div class="controls"><label>Latitude<input name="lat" type="number" required step="any" min="-90" max="90" value="${esc(existingVenue.lat)}"></label>
-      <label>Longitude<input name="lon" type="number" required step="any" min="-180" max="180" value="${esc(existingVenue.lon)}"></label></div>
+      <div class="controls"><label>${t('Latitude')}<input name="lat" type="number" required step="any" min="-90" max="90" value="${esc(existingVenue.lat)}"></label>
+      <label>${t('Longitude')}<input name="lon" type="number" required step="any" min="-180" max="180" value="${esc(existingVenue.lon)}"></label></div>
       <label>Category<select name="category">${categories.replace('Any seating venue','Custom point')}</select></label>
       <label class="check"><input type="checkbox" name="accessible" ${existingVenue.accessible?'checked':''}> Confirmed wheelchair-accessible venue</label>
       <button class="button outline small">Add venue</button></form>
       <p class="state-note">${room.manual.length ? room.manual.map(v=>esc(v.name)).join(' · ') : 'Add alternatives by coordinates or use the configured venue provider.'}</p></details>
-      <form class="form" id="rank-form" method="post"><label>Optimization<select name="preset">${presets}<option value="budget">Lowest estimated transport cost</option></select></label>
-      <label>Venue category<select name="category">${categories}</select></label>
+      <form class="form" id="rank-form" method="post"><label>${t('Optimization')}<select name="preset">${presets}<option value="budget">Lowest estimated transport cost</option></select></label>
+      <label>${t('Venue category')}<select name="category">${categories}</select></label>
       <label class="check"><input type="checkbox" name="wheelchair" ${wheelchair?'checked':''}> Match known wheelchair-accessible venues only</label>
-      <button class="button primary">Compare venues ${icon('arrow',15)}</button></form>
+      <button class="button primary">${t('Compare venues')} ${icon('arrow',15)}</button></form>
       ${room.results?.candidates?.length ? `<form class="form" id="final-form" method="post">
-      <label>Meeting time<input type="datetime-local" name="when" value="${esc(meetingTime)}" required></label>
+      <label>${t('Meeting time')}<input type="datetime-local" name="when" value="${esc(meetingTime)}" required></label>
       <div class="controls"><label>Duration in minutes<input type="number" name="duration" min="15" max="480" value="${esc(duration)}" required></label>
       <label>Weekly occurrences, including the first<input type="number" name="occurrences" min="1" max="12" value="${esc(occurrences)}" required></label></div>
       <label>Arrive this many minutes early<input type="number" name="arrival_buffer" min="0" max="60" value="${esc(arrivalBuffer)}" required></label>
-      <label>Final venue<select name="candidate"><option value="">Most votes · ranking breaks ties</option>
-      ${room.results.candidates.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label><button class="button outline">Finalize meeting</button></form>`:''}
+      <label>${t('Final venue')}<select name="candidate"><option value="">Most votes · ranking breaks ties</option>
+      ${room.results.candidates.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label><button class="button outline">${t('Finalize meeting')}</button></form>`:''}
       </section>`;
     host.querySelector('[name=preset]').value=selection;
     host.querySelector('#rank-form [name=category]').value=category;
@@ -401,7 +461,7 @@ export async function roomPage(id, tab) {
       street?.setRoute(null);
       street?.setRings?.(null);
     }
-    results.innerHTML=room.results ? `<h3 class="below">Recommended venues</h3><p class="state-note">${esc(room.results.source)}</p>
+    results.innerHTML=room.results ? `<h3 class="below">${t('Recommended venues')}</h3><p class="state-note">${esc(room.results.source)}</p>
       ${!candidates.length ? '<p>None of the venues fit the current travel, budget, or accessibility limits. Update the filters or pin another venue.</p>' : ''}
       <div class="results">${choicesHtml(candidates.slice(0,6),chosen,totals)}</div>
       ${candidates.length>6 ? `<details class="room-settings" ${candidates.findIndex(c=>c.id===chosen)>=6?'open':''}>
@@ -414,9 +474,12 @@ export async function roomPage(id, tab) {
         ${candidate.website ? `<a class="text-link" href="${esc(candidate.website)}" target="_blank" rel="noopener noreferrer">Venue website ↗</a>` : ''}
         ${candidate.groupCost != null ? `<p class="state-note">Estimated group transport · ${esc(room.currency)} ${candidate.groupCost.toFixed(2)}</p>` : ''}
         ${candidate.id.startsWith('osm-') ? `<p class="state-note">${candidate.cachedVenue?'Saved venue listing · ':''}© OpenStreetMap contributors</p>` : ''}</section>` : ''}
-      ${candidate && !locked() ? `<button type="button" class="button primary small below" data-action="vote">${room.votes[room.self]===chosen ? 'Your vote is here' : 'Vote for this venue'}</button>` : ''}
-      ${candidate && !locked() && own().point ? `<div class="actions"><button class="button outline small" type="button" data-action="directions">Show my route</button>
-      ${providerInfo.roadGeometry && !providerInfo.googleMapsKey ? '<button class="button outline small" type="button" data-action="rings">Show travel-time rings</button>' : ''}</div>` : ''}
+      ${candidate && !locked() ? `<button type="button" class="button primary small below" data-action="vote">${t(room.votes[room.self]===chosen ? 'Your vote is here' : 'Vote for this venue')}</button>` : ''}
+      ${candidate && !locked() && own().point ? `<div class="actions"><button class="button outline small" type="button" data-action="directions">${t('Show my route')}</button>
+      <button class="button outline small" type="button" data-action="transit">${t('Plan a metro trip')}</button>
+      ${providerInfo.liveTraffic ? `<button class="button outline small" type="button" data-action="traffic">${t('Check live traffic')}</button>` : ''}
+      ${providerInfo.roadGeometry && !providerInfo.googleMapsKey ? `<button class="button outline small" type="button" data-action="rings">${t('Show travel-time rings')}</button>` : ''}
+      </div><div class="actions below">${mapLinks(candidate.point)}</div>` : ''}
       ${receipt(candidate,room.participants,candidates.filter(c=>c.id!==chosen),false)}
       ${candidate ? `<details class="room-settings"><summary>Fairness Radar and what-if comparison</summary>
         <canvas class="fairness-radar" width="320" height="170" aria-label="Relative travel effort chart. Exact values appear in the fairness receipt." role="img"></canvas>
@@ -443,11 +506,11 @@ export async function roomPage(id, tab) {
     document.title=room.title+' · MeetHalf';
     root.querySelector('#room-title').textContent=room.title;
     for (const element of root.querySelectorAll('[data-room-currency]')) element.textContent=room.currency;
-    root.querySelector('#room-context').textContent=(room.closed?'Closed':room.final?'Finalized':'Open')+' · expires '+dateText(room.expires*1000);
+    root.querySelector('#room-context').textContent=t(room.closed?'Closed':room.final?'Finalized':'Open')+' · '+dateText(room.expires*1000);
     root.querySelector('#room-people').innerHTML=room.participants.map(p=>`<li><i class="legend-dot" style="--route:${esc(p.color)}"></i><span><b>${esc(p.name)}${p.id===room.self?' (you)':''}</b>
       <small>${locked()?'Origin cleared':p.hasOrigin?'Origin saved':'Waiting for origin'}</small></span>
-      <span><span>${room.closed?'Closed':room.final?'Plan set':p.ready?'Ready':'Waiting'}</span>
-      <small data-online="${esc(p.id)}">${online.has(p.id)?'Online':'Offline'}</small>
+      <span><span>${t(room.closed?'Closed':room.final?'Plan set':p.ready?'Ready':'Waiting')}</span>
+      <small data-online="${esc(p.id)}">${t(online.has(p.id)?'Online':'Offline')}</small>
       ${room.votes[p.id] ? '<small>Voted</small>' : ''}
       ${room.isHost && !locked() && p.id!==room.self ? `<button type="button" class="button outline small" data-action="remove-member" data-member="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}</span></li>`).join('');
     root.querySelector('[data-action=leave]').hidden=room.isHost;
@@ -461,7 +524,7 @@ export async function roomPage(id, tab) {
     renderResults();
     renderAvailability();
     renderPlaces();
-    root.querySelector('#passport').innerHTML=room.final ? passport(room) : '';
+    root.querySelector('#passport').innerHTML=room.final ? passport(room,providerInfo) : '';
     renderForecastControl();
     if (tab==='itinerary' && room.final) root.querySelector('#passport').scrollIntoView({block:'nearest'});
   }
@@ -471,7 +534,7 @@ export async function roomPage(id, tab) {
   }
   try { render(await api(path)); active=true; }
   catch (error) {
-    root.innerHTML=`<div class="wrap article">${heading('Meeting unavailable',esc(error.message))}<a class="button outline" href="/meetings">My meetings</a></div>`;
+    root.innerHTML=`<div class="wrap article">${heading('Meeting unavailable',esc(error.message))}<a class="button outline" href="/meetings">${t('My meetings')}</a></div>`;
     return;
   }
 
@@ -486,7 +549,7 @@ export async function roomPage(id, tab) {
     try {
       online=new Set((await api(path+'/presence',{})).online);
       for (const label of root.querySelectorAll('[data-online]')) {
-        label.textContent=online.has(label.dataset.online) ? 'Online' : 'Offline';
+        label.textContent=t(online.has(label.dataset.online) ? 'Online' : 'Offline');
       }
     } catch {
       for (const label of root.querySelectorAll('[data-online]')) label.textContent='Presence unavailable';
@@ -497,6 +560,7 @@ export async function roomPage(id, tab) {
 
   const providersReady=api('/providers/status').then(info=>{
     providerInfo=info;
+    if (room.final) root.querySelector('#passport').innerHTML=passport(room,providerInfo);
     if (info.geocoding && !locked()) { address.hidden=false; address.style.display=''; }
     root.querySelector('[data-action=reverse]').hidden=!info.geocoding;
     renderResults();
@@ -565,9 +629,20 @@ export async function roomPage(id, tab) {
   function renderJourney(details) {
     journeyDetails=details;
     const region=root.querySelector('#journey-details');
-    region.innerHTML=`<p><strong>${Number.isFinite(details.minutes) ? Math.ceil(details.minutes)+' min' : 'Duration unavailable'} · ${Number.isFinite(details.kilometers) ? details.kilometers.toFixed(1)+' km' : 'Distance unavailable'}</strong> · ${esc(details.source)}</p>
+    const rail=details.transit;
+    region.innerHTML=`<p><strong>${Number.isFinite(details.minutes) ? Math.ceil(details.minutes)+' min' : t('Duration unavailable')}${Number.isFinite(details.kilometers) ? ' · '+details.kilometers.toFixed(1)+' km' : ''}</strong> · ${esc(t(details.source))}</p>
+      ${rail ? `<h3>${t('Metro details')} · ${esc(details.network)}</h3><ol class="departure-timeline">
+        <li>${t('Leave at')} ${esc(dateText(rail.leave))}</li>
+        <li>${t('Board at')} <strong>${esc(rail.board)}</strong> · ${esc(dateText(rail.departure))}</li>
+        <li>${t('Line')} · ${esc(rail.line)}</li>
+        <li>${t('Get off at')} <strong>${esc(rail.alight)}</strong> · ${esc(dateText(rail.arrival))}</li>
+        <li>${t('Arrive at')} ${esc(dateText(rail.reach))}</li></ol>
+        <p>${t('Estimated walking')} · ${rail.walkMinutes.join(' + ')} min</p>
+        <p class="state-note">${t('Approximate walking times. The map shows the rail segment.')}
+        <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener noreferrer">India Metro · OpenStreetMap (ODbL)</a></p>` : ''}
+      ${Number.isFinite(details.trafficDelayMinutes) ? `<p>${t('Traffic delay')} · ${Math.round(details.trafficDelayMinutes)} min</p>` : ''}
       ${(details.warnings || []).map(warning=>`<p class="state-note">${esc(warning)}</p>`).join('')}
-      ${details.geometry ? '<button type="button" class="button outline small" data-action="replay-route">Replay route on map</button>' : ''}
+      ${details.geometry && street ? '<button type="button" class="button outline small" data-action="replay-route">Replay route on map</button>' : ''}
       ${Number.isFinite(details.kilometers) ? `<details class="room-settings"><summary>Estimate travel cost and emissions</summary>
         <form class="form" id="estimate-form"><div class="controls">
         <label>Your cost per km<input type="number" min="0" max="100000" name="price" step="any" placeholder="Optional"></label>
@@ -829,12 +904,14 @@ export async function roomPage(id, tab) {
         const entry=await api('/geocoding/reverse',coords.map(Number));
         status(region,entry.name || 'No address was found for these coordinates.');
       }
-      if (action==='directions' || action==='final-directions' || action==='rings') {
+      if (['directions','final-directions','rings','transit','traffic'].includes(action)) {
         const final=action==='final-directions';
         const candidate=final ? room.final : room.results?.candidates.find(venue=>venue.id===chosen);
         if (!candidate || room.closed) return;
         const key=journeyKey, person=own(), url=path+'/journey/'+encodeURIComponent(candidate.id);
         const mode=final ? root.querySelector('#passport-mode').value : person.mode;
+        const kind=final ? root.querySelector('#passport-kind').value :
+          (action==='transit'||action==='traffic' ? action : 'standard');
         let point=person.point;
         if (final) {
           const coords=['#passport-lat','#passport-lon'].map(selector=>root.querySelector(selector).value);
@@ -842,7 +919,7 @@ export async function roomPage(id, tab) {
           point=coords.some(Boolean) ? coords.map(Number) : await currentLocation();
         }
         if (!point) throw new Error('Save your starting point first.');
-        await openMap();
+        try { await openMap(); } catch (error) { if (action==='rings') throw error; }
         if (key!==journeyKey) return;
         if (action==='rings') {
           const featureCollection=await api(url+'?rings=true');
@@ -851,11 +928,11 @@ export async function roomPage(id, tab) {
           status(region,'Travel-time rings · 15 min green · 30 min blue · 45 min orange · 60 min purple.');
           return;
         }
-        const details=street.getRoute ? await street.getRoute(point,candidate.point,mode) :
-          final ? await api(path+'/journey',{point,mode}) : await api(url);
+        const details=kind==='standard' && street?.getRoute ? await street.getRoute(point,candidate.point,mode) :
+          final ? await api(path+'/journey',{point,mode,kind}) : await api(url+'?kind='+kind);
         if (key!==journeyKey) return;
         renderJourney(details);
-        status(region,details.geometry ? 'Your route is on the map.' : 'Showing a distance and time estimate.');
+        status(region,details.geometry && street ? (kind==='transit'?'Metro route is on the map.':'Your route is on the map.') : '');
         root.querySelector('#journey-details').scrollIntoView({block:'nearest'});
       }
       if (action==='forecast') {

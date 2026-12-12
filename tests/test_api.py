@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from meethalf import auth, providers, storage
@@ -99,6 +100,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(code,200)
         self.assertIn(b'BEGIN:VEVENT',calendar)
         self.assertIn(b'RRULE:FREQ=WEEKLY;COUNT=3',calendar)
+        subscription="/api/v1/calendar/subscription"
+        feed_path=urlsplit(self.host.call("POST",subscription,{})[1]["url"]).path
+        self.assertTrue(self.host.call("GET",subscription)[1]["active"])
+        self.assertFalse(self.guest.call("GET",subscription)[1]["active"])
+        status,feed=Client().call("GET",feed_path)
+        self.assertEqual(status,200)
+        self.assertIn(b"SUMMARY:Group coffee",feed)
+        self.assertNotIn(b"26.9124",feed)
+        self.assertNotIn(room["invite"].encode(),feed)
         listed = self.guest.call("GET","/api/v1/rooms")[1][0]["final"]
         self.assertNotIn("departures",listed)
         self.assertNotIn("trips",listed)
@@ -109,6 +119,12 @@ class ApiTests(unittest.TestCase):
             weather.assert_called_once()
         self.assertEqual(self.host.call("POST",url+"/close",{})[0],200)
         self.assertIn(b'STATUS:CANCELLED', self.guest.call("GET",url+"/calendar")[1])
+        self.assertIn(b'STATUS:CANCELLED', Client().call("GET",feed_path)[1])
+        next_feed=urlsplit(self.host.call("POST",subscription,{})[1]["url"]).path
+        self.assertEqual(Client().call("GET",feed_path)[0],404)
+        self.assertEqual(Client().call("GET",next_feed)[0],200)
+        self.host.call("DELETE",subscription,{})
+        self.assertEqual(Client().call("GET",next_feed)[0],404)
         self.assertIsNone(self.guest.call("GET",url+"/itinerary")[1]["departure"])
         self.assertNotIn(b'26.9005',calendar)
         self.assertNotIn(room["invite"].encode(),calendar)

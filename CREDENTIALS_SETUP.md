@@ -25,3 +25,13 @@ Set `DATABASE_URL` to a PostgreSQL DSN with TLS if required by the database host
 Set `OPENROUTESERVICE_API_KEY` for road travel times, route lines, time rings, and address lookups. Set `VALHALLA_URL` to your Valhalla deployment for group road-time ranking. Vercel uses public regional Overpass interpreters with Private.coffee as a fallback and a shared discovery quota. Set `OVERPASS_URL` to use your own interpreter, `regional` to enable those defaults locally, or an empty value to disable discovery. Set `GEOCODER_URL` to use a supported Nominatim-compatible lookup service. Use `PROVIDER_USER_AGENT` with an identifying contact and follow the provider’s usage policy. Overpass receives a search box based on a rounded center. [Public Overpass instances and usage policies](https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances)
 
 Set `OPEN_METEO_URL` to an Open-Meteo-compatible service origin for venue forecasts. Use `https://api.open-meteo.com` for eligible non-commercial deployments or a licensed service with `OPEN_METEO_API_KEY`. Forecast queries send the venue area and meeting hour. [Open-Meteo API documentation](https://open-meteo.com/en/docs)
+
+## Metro and live traffic
+
+Metro itinerary previews use published India Metro GTFS schedules for direct trips in Jaipur, Delhi NCR and Bengaluru. No account or key is needed. MeetHalf uses both locations locally to search the timetable and shows estimated walking time to and from the stations. [India Metro feed sources and licenses](https://github.com/reclaimchennai/India_GTFS)
+
+Create a free TomTom developer account and add the Routing API key to Vercel Production as `TOMTOM_API_KEY`. Redeploy to enable personal live-traffic driving previews. MeetHalf caps these requests at 250 per day and keeps the key on the server. The free Google Maps traffic link is available without setup. Group rankings still use the configured road-time matrix provider. [TomTom plans and quotas](https://docs.tomtom.com/pricing) · [Google Maps URLs](https://developers.google.com/maps/documentation/urls/get-started)
+
+## Calendar sync
+
+Create a private subscription in **My meetings → Calendar sync**. Add the copied HTTPS link using Google Calendar's **From URL** option, Apple Calendar's **New Calendar Subscription**, or Outlook's **Subscribe from web** option. Updates go from MeetHalf to the calendar on its own refresh schedule. The feed contains meeting titles, dates and venue names. Replace or revoke the link to disable previous copies.

@@ -67,6 +67,14 @@ class OpenrouteServiceTests(unittest.TestCase):
         self.assertEqual((route["minutes"],route["kilometers"]), (9,1.5))
         self.assertEqual(json.loads(fetch.call_args.args[1])["coordinates"], [[75,26],[76,27]])
 
+    def test_traffic_route_uses_live_delays(self):
+        answer={"routes":[{"summary":{"travelTimeInSeconds":900,"lengthInMeters":12000,"trafficDelayInSeconds":180},
+                           "legs":[{"points":[{"latitude":26,"longitude":75},{"latitude":27,"longitude":76}]}]}]}
+        with patch.object(providers,"TOMTOM_KEY","test-key"),patch.object(providers,"fetch",return_value=answer) as fetch:
+            route=providers.traffic_route((26,75),(27,76))
+        self.assertIn("traffic=true",fetch.call_args.args[0])
+        self.assertEqual((route["minutes"],route["trafficDelayMinutes"],route["kilometers"]),(15,3,12))
+
     def test_road_corridor_expands_venue_search_past_the_geographic_center(self):
         people=[{"point":(26.88,75.75),"mode":"walk"},{"point":(26.88,75.85),"mode":"walk"}]
         connector={"geometry":{"coordinates":[[75.75,26.88],[75.80,26.94],[75.85,26.88]]}}

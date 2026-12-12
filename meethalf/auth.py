@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from .storage import connect, execute, has_profile_schema, write_room
+from .storage import connect, execute, has_calendar_schema, has_profile_schema, write_room
 
 router = APIRouter(prefix="/api/v1/auth")
 COOKIE = "meethalf_session"
@@ -81,6 +81,9 @@ def upgrade_guest(conn, request, account_id):
     if not principal or not is_guest(principal[0]):
         return
     guest_id = principal[0]
+    if has_calendar_schema(conn):
+        # Rotate after signing in. A guest calendar URL must not acquire an account's room history.
+        execute(conn, "DELETE FROM calendar_feeds WHERE identity=?", (guest_id,))
     if has_profile_schema(conn):
         guest_settings = execute(conn, "SELECT data FROM preferences WHERE identity=?", (guest_id,)).fetchone()
         if guest_settings:
@@ -252,6 +255,9 @@ def logout(request: Request, response: Response):
             execute(conn, "DELETE FROM preferences WHERE identity=? AND NOT EXISTS "
                     "(SELECT 1 FROM sessions WHERE identity=? AND expires>?)", (principal[0],principal[0],now()))
             execute(conn, "DELETE FROM room_presence WHERE identity=?", (principal[0],))
+        if principal and is_guest(principal[0]) and has_calendar_schema(conn):
+            execute(conn, "DELETE FROM calendar_feeds WHERE identity=? AND NOT EXISTS "
+                    "(SELECT 1 FROM sessions WHERE identity=? AND expires>?)", (principal[0],principal[0],now()))
     response.delete_cookie(COOKIE, httponly=True, secure=PRODUCTION, samesite="lax")
     return {"signedIn": False}
 
@@ -283,6 +289,8 @@ def delete_account(request: Request, response: Response):
         if has_profile_schema(conn):
             execute(conn, "DELETE FROM preferences WHERE identity=?", (user_id,))
             execute(conn, "DELETE FROM room_presence WHERE identity=?", (user_id,))
+        if has_calendar_schema(conn):
+            execute(conn, "DELETE FROM calendar_feeds WHERE identity=?", (user_id,))
         execute(conn, "DELETE FROM accounts WHERE id=?", (user_id,))
     response.delete_cookie(COOKIE, httponly=True, secure=PRODUCTION, samesite="lax")
     return {"deleted": True}

@@ -9,8 +9,8 @@
 | MH-05 | P1 | Implemented | Live street map, road geometry, reverse geocoding, corridor searches, nearby venue categories, published accessibility tags, caching and quotas. Accessibility depends on source coverage. |
 | MH-06 | P1 | Implemented | Multiple private availability windows, shared options, configurable arrival buffer and personal departure timeline. |
 | MH-07 | P1 | Implemented | Private profile preferences and saved places, guest/account handling, online presence and host reopening for unfinalized rooms. |
-| MH-08 | P2 | Partial | Provider time rings, transport budgets, cost and emissions estimates, and venue forecasts. Remaining work includes valid transit coverage and venue price datasets. |
+| MH-08 | P2 | Partial | Provider time rings, transport budgets, cost and emissions estimates, venue forecasts, and direct personal metro itineraries in Jaipur, Delhi NCR, and Bengaluru. Wider transit coverage, transfers, group transit scoring and venue price datasets remain. |
 | MH-09 | P2 | Partial | PWA installation prompt. Cross-device, broader accessibility and operational load testing remain. |
 | MH-10 | P2 | Partial | Public venue ingestion and fallback lookup using PostGIS. Migration history, application connection pooling and distributed cache metrics remain. |
 | MH-11 | P2 | Partial | Fairness Radar, weight exploration, recommendation pipeline and replay of a participant’s own route. A draggable mobile room drawer remains. |
-| MH-12 | Future | Partial | Weekly recurrence, shareable itinerary details and Hindi date formatting. Full interface translation, external calendar synchronization and traffic integration remain. |
+| MH-12 | Future | Partial | Weekly recurrence, shareable itineraries, English/Hindi core workflows, read-only calendar subscriptions, and traffic links. In-app traffic previews require a free TomTom key. Two-way calendar sync, translation of remaining supporting copy, and traffic-aware group ranking remain. |

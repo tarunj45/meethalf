@@ -20,6 +20,7 @@ REGIONAL_OVERPASS = "https://ovp.dresel.systems"
 OVERPASS = os.getenv("OVERPASS_URL", "regional" if os.getenv("VERCEL") == "1" else "")
 GEOCODER = os.getenv("GEOCODER_URL", "").rstrip("/")
 GOOGLE_MAPS_KEY = os.getenv("GOOGLE_MAPS_BROWSER_KEY", "")
+TOMTOM_KEY = os.getenv("TOMTOM_API_KEY", "")
 WEATHER_URL = os.getenv("OPEN_METEO_URL", "https://api.open-meteo.com" if os.getenv("VERCEL") == "1" else "").rstrip("/")
 WEATHER_KEY = os.getenv("OPEN_METEO_API_KEY", "")
 USER_AGENT = os.getenv("PROVIDER_USER_AGENT") or "MeetHalf (" + (
@@ -356,6 +357,28 @@ def route(origin, venue, mode):
     return {"geometry": geometry, "minutes": summary["duration"]/60,
             "kilometers": summary["distance"]/1000,
             "source": "openrouteservice · © OpenStreetMap contributors · no live traffic"}
+
+
+def traffic_route(origin, venue):
+    if not TOMTOM_KEY:
+        raise ProviderError("Live traffic needs a free TomTom routing key.")
+    locations = ":".join(f"{lat:.6f},{lon:.6f}" for lat,lon in (origin,venue))
+    query = urlencode({"key":TOMTOM_KEY,"traffic":"true","travelMode":"car",
+                       "routeType":"fastest","routeRepresentation":"polyline","computeTravelTimeFor":"all"})
+    response = fetch(f"https://api.tomtom.com/routing/1/calculateRoute/{locations}/json?{query}")
+    try:
+        route = response["routes"][0]
+        summary = route["summary"]
+        coordinates = [[point["longitude"],point["latitude"]] for leg in route["legs"] for point in leg["points"]]
+        minutes = summary["travelTimeInSeconds"]/60
+        kilometers = summary["lengthInMeters"]/1000
+        delay = summary["trafficDelayInSeconds"]/60
+        if len(coordinates)<2 or not all(isfinite(value) and value>=0 for value in (minutes,kilometers,delay)):
+            raise ValueError("Incomplete route")
+    except (KeyError,IndexError,TypeError,ValueError) as exc:
+        raise ProviderError("Current traffic data was unavailable for this route.") from exc
+    return {"geometry":{"type":"LineString","coordinates":coordinates},"minutes":minutes,"kilometers":kilometers,
+            "trafficDelayMinutes":delay,"source":"TomTom · traffic-aware driving estimate"}
 
 
 def time_rings(venue, mode):

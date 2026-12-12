@@ -1,5 +1,6 @@
 import { api, esc, heading, icon, root, status, submit } from './common.js';
 import { demoPage } from './demo.js';
+import {currentLanguage,switchLanguage,t} from './i18n.js';
 import { roomPage, roomsPage, createPage, joinPage, createForm, wireCreateForm, wireInviteForm } from './rooms.js';
 
 const theme = document.querySelector('#theme');
@@ -12,24 +13,24 @@ theme.addEventListener('click', () => {
 
 function home() {
   root.innerHTML = `<section class="wrap hero">
-    <div class="hero-copy"><p class="eyebrow"><i class="signal"></i> Travel-time meeting planner</p>
-      <h1>Different places.<br><em>One perfect<br class="hero-break"> meeting.</em></h1>
-      <p>Pick a place to meet together. Share a private room, compare the journeys, and agree on a venue and time.</p>
-      <div class="trust">${icon('lock',16)} Your starting point stays private.</div>
-    </div><div class="panel home-planner"><h2>Plan a meeting</h2>${createForm()}
-      <details class="room-settings"><summary>Join with an invitation</summary>
+    <div class="hero-copy"><p class="eyebrow"><i class="signal"></i> ${t('Travel-time meeting planner')}</p>
+      <h1>${t('Different places.')}<br><em>${t('One perfect meeting.')}</em></h1>
+      <p>${t('Pick a place to meet together. Share a private room, compare the journeys, and agree on a venue and time.')}</p>
+      <div class="trust">${icon('lock',16)} ${t('Your starting point stays private.')}</div>
+    </div><div class="panel home-planner"><h2>${t('Plan a meeting')}</h2>${createForm()}
+      <details class="room-settings"><summary>${t('Join with an invitation')}</summary>
         <form class="form" id="invite-open" method="post">
-          <label>Meeting invitation<input name="invite" autocomplete="off" placeholder="Paste the invitation link" required maxlength="250"></label>
-          <button class="button outline">Open invitation</button>
+          <label>${t('Meeting invitation')}<input name="invite" autocomplete="off" placeholder="${t('Paste the invitation link')}" required maxlength="250"></label>
+          <button class="button outline">${t('Open invitation')}</button>
           <p class="status" id="invite-status" role="status"></p>
         </form>
       </details>
     </div>
     </section>
     <section class="workflow" aria-label="How MeetHalf works"><div class="wrap workflow-inner">
-      <div class="step"><div class="step-icon">${icon('pinpoint')}</div><div><h2>Share your starting point</h2><p>Invite your group and pick how you’ll travel.</p></div></div>
-      <div class="step"><div class="step-icon">${icon('routes')}</div><div><h2>Compare the journeys</h2><p>See who travels how far and what each venue costs in time.</p></div></div>
-      <div class="step"><div class="step-icon">${icon('ballot')}</div><div><h2>Decide together</h2><p>Vote on a venue and send everyone the plan.</p></div></div>
+      <div class="step"><div class="step-icon">${icon('pinpoint')}</div><div><h2>${t('Share your starting point')}</h2><p>${t('Invite your group and pick how you’ll travel.')}</p></div></div>
+      <div class="step"><div class="step-icon">${icon('routes')}</div><div><h2>${t('Compare the journeys')}</h2><p>${t('See who travels how far and what each venue costs in time.')}</p></div></div>
+      <div class="step"><div class="step-icon">${icon('ballot')}</div><div><h2>${t('Decide together')}</h2><p>${t('Vote on a venue and send everyone the plan.')}</p></div></div>
     </div></section>`;
   wireCreateForm();
   wireInviteForm();
@@ -40,13 +41,13 @@ async function login() {
   const error = new URLSearchParams(location.search).get('error');
   root.innerHTML = `<div class="wrap article">${heading('Sign in to MeetHalf','Open your meetings from any device.')}
     <div class="auth-card">
-      <a class="button outline" id="google-login" href="/api/v1/auth/google" hidden>Continue with Google ${icon('up',15)}</a>
-      <form class="form" id="email-form" method="post" hidden><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label>
-      <button class="button primary">Email me a six-digit code</button></form>
-      <form class="form" id="code-form" method="post" hidden><label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
-      <button class="button primary">Verify and sign in</button><button type="button" class="button outline small" id="resend">Resend code</button></form>
+      <a class="button outline" id="google-login" href="/api/v1/auth/google" hidden>${t('Continue with Google')} ${icon('up',15)}</a>
+      <form class="form" id="email-form" method="post" hidden><label>${t('Email address')}<input name="email" type="email" autocomplete="email" required maxlength="254"></label>
+      <button class="button primary">${t('Email me a six-digit code')}</button></form>
+      <form class="form" id="code-form" method="post" hidden><label>${t('Six-digit code')}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+      <button class="button primary">${t('Verify and sign in')}</button><button type="button" class="button outline small" id="resend">${t('Resend code')}</button></form>
       <p class="status" id="login-status" role="status">${error==='google-unconfigured'?'Google sign-in has not been configured on this instance.':error?'Google sign-in could not be completed.':''}</p>
-      <hr><a class="button outline" href="/meetings/new">Continue as guest</a></div></div>`;
+      <hr><a class="button outline" href="/meetings/new">${t('Continue as guest')}</a></div></div>`;
   const emailForm = root.querySelector('#email-form');
   const codeForm = root.querySelector('#code-form');
   codeForm.style.display='none';
@@ -92,10 +93,10 @@ async function login() {
 }
 
 const articles = {
-  '/how-it-works':['How it works',`<ol><li>Create a meeting and share its invitation with the group.</li><li>Everyone submits a private origin, travel mode, and optional travel time limit.</li><li>Share availability, compare feasible venues, vote, and download the finalized calendar event.</li></ol><a class="button primary" href="/meetings/new">Create a meeting</a>`],
+  '/how-it-works':['How it works',`<ol><li>Create a meeting and share its invitation with the group.</li><li>Everyone submits a private origin, travel mode, and optional travel time limit.</li><li>Share availability, compare feasible venues, vote, and download the finalized calendar event.</li></ol><a class="button primary" href="/meetings/new">${t('Create a meeting')}</a>`],
   '/features':['The Meeting Atlas',`<p>Compare approaches and trip times, trace the recommendation pipeline, and use room voting to make a shared choice.</p><a class="button primary" href="/demo">Open the Atlas</a>`],
   '/methodology':['FairMeet methodology',`<p>FairMeet builds a travel-time matrix between participants and candidate venues. Unreachable trips or trips over a participant’s limit eliminate a candidate.</p><h2>Ranking</h2><p>Rank feasible venues by normalized longest trip, total trip time and travel-time spread. A smaller weighted score ranks higher. The Pareto indicator identifies venues no other feasible option improves across all three metrics.</p><h2>Data sources</h2><p>The demo uses a synthetic street network and mode-specific speeds. A configured live instance can use Valhalla. Without it, meeting rooms show labeled straight-line estimates.</p><a class="button primary" href="/lab">Open the Algorithm Lab</a>`],
-  '/privacy':['Privacy',`<p>When you select <strong>Use my location</strong>, your browser asks for permission. You can enter coordinates manually. Sharing your starting point with MeetHalf requires a separate consent checkbox.</p><h2>Who can see your origin?</h2><p>Your exact starting point is available only to you in the room. Other participants see readiness, recent presence, trip estimates and any group transport estimate. Routing services receive coordinates to calculate trips. In-app calendar exports and invitation links exclude starting points.</p><h2>Availability and saved places</h2><p>See your own availability and the group overlap. You can clear your availability before finalizing. Places you save to your profile remain private and can be deleted from Your meetings. Guest places are tied to the guest session.</p><h2>Street map and weather</h2><p>Live rooms request street map tiles for the visible area. Checking the weather sends the venue area and meeting hour to the forecast provider.</p><h2>Retention</h2><p>Finalizing or closing clears exact room origins and availability. Open rooms expire after 24 hours. A finalized itinerary remains available through the day after the last scheduled meeting.</p>`],
+  '/privacy':['Privacy',`<p>When you select <strong>${t('Use my location')}</strong>, your browser asks for permission. You can enter coordinates manually. Sharing your starting point with MeetHalf requires a separate consent checkbox.</p><h2>Who can see your origin?</h2><p>Your exact starting point is available only to you in the room. Other participants see readiness, recent presence, trip estimates and any group transport estimate. Routing services receive coordinates to calculate trips. In-app calendar exports and invitation links exclude starting points.</p><h2>Availability and saved places</h2><p>See your own availability and the group overlap. You can clear your availability before finalizing. Places you save to your profile remain private and can be deleted from Your meetings. Guest places are tied to the guest session.</p><h2>Street map and weather</h2><p>Live rooms request street map tiles for the visible area. Checking the weather sends the venue area and meeting hour to the forecast provider.</p><h2>Retention</h2><p>Finalizing or closing clears exact room origins and availability. Open rooms expire after 24 hours. A finalized itinerary remains available through the day after the last scheduled meeting.</p>`],
   '/terms':['Using MeetHalf',`<p>Use the app to coordinate with people who agree to join your meeting. Check route estimates, venue availability, accessibility, and opening hours independently before travel.</p>`],
   '/about':['About MeetHalf',`<p>MeetHalf is a meeting-planning application by Tarun Jangid. It compares group travel and helps participants make a shared decision.</p><a class="text-link" href="/methodology">Read the methodology ${icon('up',15)}</a>`],
   '/docs':['Developer documentation',`<p>Use the versioned REST API to create collaborative rooms, submit participant locations, rank venue candidates, and export an itinerary.</p><a class="button outline" href="/api/docs">Open API reference ${icon('up',15)}</a>`],
@@ -107,7 +108,7 @@ async function benchmarks() {
     if (!response.ok) throw new Error('Run the repository benchmark script to generate local results.');
     const info=await response.json();
     status(root.querySelector('#bench-status'),`${info.runs} runs per participant count. Python ${info.python} · ${info.system}. Timings exclude HTTP and live providers.`);
-    root.querySelector('#benchmark-table').innerHTML=`<table class="matrix"><thead><tr><th>Participants</th><th>Median</th><th>P95</th><th>Candidate count</th></tr></thead><tbody>
+    root.querySelector('#benchmark-table').innerHTML=`<table class="matrix"><thead><tr><th>${t('Participants')}</th><th>Median</th><th>P95</th><th>Candidate count</th></tr></thead><tbody>
     ${info.scaling.map(row=>`<tr><th>${row.participants}</th><td>${row.p50_ms.toFixed(2)} ms</td><td>${row.p95_ms.toFixed(2)} ms</td><td>${row.candidates}</td></tr>`).join('')}</tbody></table>`;
   } catch (error) { status(root.querySelector('#bench-status'),error.message,true); }
 }
@@ -129,6 +130,11 @@ async function accountPrivacy() {
   });
 }
 
+document.documentElement.lang=currentLanguage();
+for (const element of document.querySelectorAll('[data-i18n]')) element.textContent=t(element.dataset.i18n);
+const languageChoice=document.querySelector('#language-choice');
+languageChoice.value=currentLanguage();
+languageChoice.addEventListener('change',()=>switchLanguage(languageChoice.value));
 const path=location.pathname.replace(/\/$/,'') || '/';
 if (path==='/') home();
 else if (path==='/demo' || path==='/lab') demoPage(path==='/lab');
