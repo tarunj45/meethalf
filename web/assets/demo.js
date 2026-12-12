@@ -38,9 +38,9 @@ export function receipt(candidate, participants, alternatives = [], opened = tru
   </details>`;
 }
 
-export function choicesHtml(candidates, selected, votes = {}) {
+export function choicesHtml(candidates, selected, votes = {}, startIndex = 0) {
   return candidates.map((c,i) => `<button type="button" class="recommendation" data-candidate="${esc(c.id)}" aria-pressed="${c.id===selected}">
-    <span><b>${esc(c.name)}</b><small>${i===0 ? 'Top match · ' : ''}${esc(c.category)}${c.pareto ? ' · Pareto' : ''}${votes[c.id] ? ' · '+votes[c.id]+' vote(s)' : ''}</small></span>
+    <span><b>${esc(c.name)}</b><small>${i+startIndex===0 ? 'Top match · ' : ''}${esc(c.category)}${c.pareto ? ' · Pareto' : ''}${votes[c.id] ? ' · '+votes[c.id]+' vote(s)' : ''}</small></span>
     <span class="metric">${time(c.maximum)}</span></button>`).join('');
 }
 

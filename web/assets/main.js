@@ -95,7 +95,7 @@ const articles = {
   '/how-it-works':['How it works',`<ol><li>Create a meeting and share its invitation with the group.</li><li>Everyone submits a private origin, travel mode, and optional travel time limit.</li><li>Share availability, compare feasible venues, vote, and download the finalized calendar event.</li></ol><a class="button primary" href="/meetings/new">Create a meeting</a>`],
   '/features':['The Meeting Atlas',`<p>Compare approaches and trip times, trace the recommendation pipeline, and use room voting to make a shared choice.</p><a class="button primary" href="/demo">Open the Atlas</a>`],
   '/methodology':['FairMeet methodology',`<p>FairMeet builds a travel-time matrix between participants and candidate venues. Unreachable trips or trips over a participant’s limit eliminate a candidate.</p><h2>Ranking</h2><p>Rank feasible venues by normalized longest trip, total trip time and travel-time spread. A smaller weighted score ranks higher. The Pareto indicator identifies venues no other feasible option improves across all three metrics.</p><h2>Data sources</h2><p>The demo uses a synthetic street network and mode-specific speeds. A configured live instance can use Valhalla. Without it, meeting rooms show labeled straight-line estimates.</p><a class="button primary" href="/lab">Open the Algorithm Lab</a>`],
-  '/privacy':['Privacy',`<p>Your browser asks for permission only when you select <strong>Use my location</strong>. You can enter coordinates manually instead. Sending your point requires a separate consent checkbox.</p><h2>Who can see your origin?</h2><p>Your exact starting point is available only to you in the room. Other participants see readiness and trip estimates. A configured routing provider receives coordinates to calculate trips. Location coordinates never appear in invitation links or calendar downloads.</p><h2>Availability</h2><p>We show your own time window and the overlap across submitted windows. You can clear your window at any time before finalizing.</p><h2>Street map</h2><p>Opening the street map requests tiles from OpenFreeMap for the area you view. MeetHalf draws your origin marker in the browser.</p><h2>Retention</h2><p>Finalizing or closing clears exact origins and availability. Open rooms expire after 24 hours. A finalized itinerary remains available through the day after the meeting. Your guest session keeps your meetings in this browser.</p>`],
+  '/privacy':['Privacy',`<p>When you select <strong>Use my location</strong>, your browser asks for permission. You can enter coordinates manually. Sharing your starting point with MeetHalf requires a separate consent checkbox.</p><h2>Who can see your origin?</h2><p>Your exact starting point is available only to you in the room. Other participants see readiness, recent presence, trip estimates and any group transport estimate. Routing services receive coordinates to calculate trips. In-app calendar exports and invitation links exclude starting points.</p><h2>Availability and saved places</h2><p>See your own availability and the group overlap. You can clear your availability before finalizing. Places you save to your profile remain private and can be deleted from Your meetings. Guest places are tied to the guest session.</p><h2>Street map and weather</h2><p>Live rooms request street map tiles for the visible area. Checking the weather sends the venue area and meeting hour to the forecast provider.</p><h2>Retention</h2><p>Finalizing or closing clears exact room origins and availability. Open rooms expire after 24 hours. A finalized itinerary remains available through the day after the last scheduled meeting.</p>`],
   '/terms':['Using MeetHalf',`<p>Use the app to coordinate with people who agree to join your meeting. Check route estimates, venue availability, accessibility, and opening hours independently before travel.</p>`],
   '/about':['About MeetHalf',`<p>MeetHalf is a meeting-planning application by Tarun Jangid. It compares group travel and helps participants make a shared decision.</p><a class="text-link" href="/methodology">Read the methodology ${icon('up',15)}</a>`],
   '/docs':['Developer documentation',`<p>Use the versioned REST API to create collaborative rooms, submit participant locations, rank venue candidates, and export an itinerary.</p><a class="button outline" href="/api/docs">Open API reference ${icon('up',15)}</a>`],
@@ -147,3 +147,17 @@ else if (articles[path]) {
   root.innerHTML=`<article class="wrap article">${heading('Page not found','Return to MeetHalf to find your meeting.')}<a class="button primary" href="/">Go home</a></article>`;
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/service-worker.js').catch(()=>{});
+const installButton=document.querySelector('#install-app');
+let pendingInstall;
+addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();
+  pendingInstall=event;
+  installButton.hidden=false;
+});
+installButton.addEventListener('click',async()=>{
+  const prompt=pendingInstall;
+  pendingInstall=null;
+  installButton.hidden=true;
+  if (prompt) await prompt.prompt().catch(()=>{});
+});
+addEventListener('appinstalled',()=>{installButton.hidden=true; pendingInstall=null;});

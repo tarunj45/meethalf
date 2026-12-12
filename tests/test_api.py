@@ -158,6 +158,41 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.guest.call("GET",url)[0],404)
         self.assertEqual(self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})[0],403)
 
+    def test_profile_places_presence_and_reopening_a_room(self):
+        room,url = self.create()
+        prefs = "/api/v1/preferences"
+        self.assertEqual(self.guest.call("GET",prefs)[0],401)
+        self.assertEqual(self.host.call("PATCH",prefs,{"name":"Tara","mode":"walk","locale":"hi"})[0],200)
+        added = self.host.call("POST",prefs+"/places",{"label":"Office","point":[26,75],"mode":"walk"})[1]
+        self.assertEqual(added["places"][0]["label"],"Office")
+        _, joined = self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})
+        self.assertEqual(self.guest.call("GET",prefs)[1]["places"],[])
+        self.assertEqual(self.host.call("POST",url+"/presence",{})[1]["online"],[room["self"]])
+        self.assertEqual(set(self.guest.call("POST",url+"/presence",{})[1]["online"]),{room["self"],joined["self"]})
+        self.assertEqual(self.host.call("GET",url)[1]["version"],joined["version"])
+        self.host.call("POST",url+"/close",{})
+        self.assertEqual(self.guest.call("POST",url+"/reopen",{})[0],403)
+        reopened = self.host.call("POST",url+"/reopen",{})[1]
+        self.assertFalse(reopened["closed"])
+        self.assertNotEqual(reopened["invite"],room["invite"])
+        self.assertFalse(any(member["ready"] for member in reopened["participants"]))
+        self.assertEqual(self.host.call("DELETE",prefs+"/places/"+added["places"][0]["id"],{})[1]["places"],[])
+
+    def test_transport_budget_is_private_and_filters_over_budget_venues(self):
+        room,url = self.create()
+        self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})
+        self.host.call("PATCH",url+"/participants/me",{"point":[26,75],"consent":True,
+                                                      "cost_per_km":10,"budget":2})
+        self.guest.call("PATCH",url+"/participants/me",{"point":[26.1,75.1],"consent":True})
+        self.assertIsNone(self.guest.call("GET",url)[1]["participants"][0]["budget"])
+        self.host.call("POST",url+"/venues",{"name":"Coffee","point":[26.05,75.05]})
+        with patch.object(providers,"ORS_KEY",""), patch.object(providers,"VALHALLA",""), patch.object(providers,"OVERPASS",""):
+            code,result = self.host.call("POST",url+"/recommendations",{})
+        self.assertEqual(code,200)
+        self.assertEqual(result["results"]["preset"],"balanced")
+        self.assertEqual(result["results"]["candidates"],[])
+        self.assertIn("budget",next(iter(result["results"]["rejected"].values())))
+
     def test_otp_attempts_replay_and_guest_upgrade(self):
         room,url=self.create()
         _,second_url=self.create()

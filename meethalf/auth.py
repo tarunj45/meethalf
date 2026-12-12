@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from .storage import connect, execute, write_room
+from .storage import connect, execute, has_profile_schema, write_room
 
 router = APIRouter(prefix="/api/v1/auth")
 COOKIE = "meethalf_session"
@@ -81,6 +81,13 @@ def upgrade_guest(conn, request, account_id):
     if not principal or not is_guest(principal[0]):
         return
     guest_id = principal[0]
+    if has_profile_schema(conn):
+        guest_settings = execute(conn, "SELECT data FROM preferences WHERE identity=?", (guest_id,)).fetchone()
+        if guest_settings:
+            execute(conn, "INSERT INTO preferences VALUES (?,?) ON CONFLICT(identity) DO NOTHING",
+                    (account_id, guest_settings[0]))
+            execute(conn, "DELETE FROM preferences WHERE identity=?", (guest_id,))
+        execute(conn, "DELETE FROM room_presence WHERE identity=?", (guest_id,))
     for (data,) in execute(conn, "SELECT data FROM rooms WHERE expires>?", (now(),)).fetchall():
         room = json.loads(data)
         if guest_id not in room["members"]:
@@ -239,7 +246,12 @@ def verify_otp(payload: VerifyInput, request: Request, response: Response):
 @router.post("/logout")
 def logout(request: Request, response: Response):
     with connect(write=True) as conn:
+        principal = identity(conn, request)
         execute(conn, "DELETE FROM sessions WHERE token_hash=?", (digest(request.cookies.get(COOKIE, "")),))
+        if principal and is_guest(principal[0]) and has_profile_schema(conn):
+            execute(conn, "DELETE FROM preferences WHERE identity=? AND NOT EXISTS "
+                    "(SELECT 1 FROM sessions WHERE identity=? AND expires>?)", (principal[0],principal[0],now()))
+            execute(conn, "DELETE FROM room_presence WHERE identity=?", (principal[0],))
     response.delete_cookie(COOKIE, httponly=True, secure=PRODUCTION, samesite="lax")
     return {"signedIn": False}
 
@@ -268,6 +280,9 @@ def delete_account(request: Request, response: Response):
                 write_room(conn, room)
         execute(conn, "DELETE FROM otp WHERE email=?", (entry[0],))
         execute(conn, "DELETE FROM sessions WHERE identity=?", (user_id,))
+        if has_profile_schema(conn):
+            execute(conn, "DELETE FROM preferences WHERE identity=?", (user_id,))
+            execute(conn, "DELETE FROM room_presence WHERE identity=?", (user_id,))
         execute(conn, "DELETE FROM accounts WHERE id=?", (user_id,))
     response.delete_cookie(COOKIE, httponly=True, secure=PRODUCTION, samesite="lax")
     return {"deleted": True}

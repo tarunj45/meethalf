@@ -7,7 +7,7 @@ from statistics import fmean, pstdev
 RADIUS = 6371.0088
 SPEED = {"drive": 29, "cycle": 15, "walk": 4.6}
 PRESETS = {"balanced": (.47, .30, .23), "fair": (.15, .15, .70),
-           "total": (0, 1, 0), "max": (1, 0, 0)}
+           "total": (0, 1, 0), "max": (1, 0, 0), "budget": (.47,.30,.23)}
 
 
 def haversine(a, b):
@@ -97,6 +97,8 @@ def rank(participants, venues, matrix, preset="balanced", weights=None, category
             reason = "Unreachable for at least one mode"
         elif any(p.get("limit") is not None and t > p["limit"] for p, t in zip(participants, trips)):
             reason = "Exceeds a participant’s travel limit"
+        elif venue.get("overBudget"):
+            reason = "Exceeds a participant’s estimated transport budget"
         if reason:
             rejected[venue["id"]] = reason
             continue
@@ -121,7 +123,12 @@ def rank(participants, venues, matrix, preset="balanced", weights=None, category
             all(other[k] <= choice[k] for k in keys) and any(other[k] < choice[k] for k in keys)
             for other in choices
         )
-    choices.sort(key=lambda c: (c["score"], c["maximum"], c["total"], c["id"]))
+    def ranking_key(choice):
+        cost = choice.get("groupCost")
+        budget = (cost if cost is not None else float("inf")) if preset == "budget" else 0
+        return budget, choice["score"], choice["maximum"], choice["total"], choice["id"]
+
+    choices.sort(key=ranking_key)
     return choices, rejected
 
 

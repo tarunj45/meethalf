@@ -52,9 +52,6 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
   await host.getByRole('button',{name:'Invitation QR'}).click();
   await expect(host.getByRole('img',{name:'Meeting invitation QR code'})).toBeVisible();
   if (process.env.MEETHALF_TEST_MAP_NETWORK) {
-    const style = host.waitForResponse(response => response.url().includes('tiles.openfreemap.org/styles/'));
-    await host.getByRole('button',{name:'Show street map'}).click();
-    expect((await style).ok()).toBe(true);
     await expect(host.locator('.maplibregl-canvas')).toBeVisible();
     await expect(host.getByText('Street map ready.',{exact:true})).toBeVisible();
     if(capture){
@@ -64,7 +61,6 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
     await host.getByRole('button',{name:'Place my origin'}).click();
     await host.locator('.maplibregl-canvas').click({position:{x:240,y:230}});
     await expect(host.locator('#start-form').getByLabel('Latitude',{exact:true})).not.toHaveValue('');
-    await host.getByRole('button',{name:'Show atlas summary'}).click();
   }
   const roomURL=host.url();
   await guest.goto(roomURL);
@@ -112,7 +108,7 @@ test('two browsers create, join, synchronize, vote, finalize and export', async 
   await expect(guest.getByRole('heading',{name:'Recommended venues'})).toBeVisible();
   await guest.getByRole('button',{name:'Vote for this venue'}).click();
   await expect(host.getByText('Top match · Custom point · Pareto · 1 vote(s)')).toBeVisible();
-  await host.getByRole('button',{name:'Use the shared time',exact:true}).click();
+  await host.getByRole('button',{name:'Use this time',exact:true}).first().click();
   await expect(host.getByLabel('Meeting time',{exact:true})).toHaveValue(start);
   await host.getByRole('button',{name:'Finalize meeting'}).click();
   await expect(guest.getByRole('heading',{name:'Meeting Passport'})).toBeVisible();

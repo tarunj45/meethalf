@@ -36,7 +36,13 @@ export async function submit(button, region, work) {
 }
 export const presets = `<option value="balanced">Balanced</option><option value="fair">Smallest time difference</option><option value="max">Shortest longest trip</option><option value="total">Lowest total travel</option>`;
 export const locationText = point => point ? point.map(n => Number(n).toFixed(4)).join(', ') : '';
-export const dateText = value => new Date(value).toLocaleString([], {dateStyle:'medium', timeStyle:'short'});
+let dateLocale;
+try { dateLocale=localStorage.getItem('meethalf-date-locale')==='hi' ? 'hi-IN' : undefined; } catch {}
+export function preferDateLocale(locale) {
+  dateLocale=locale==='hi' ? 'hi-IN' : undefined;
+  try { localStorage.setItem('meethalf-date-locale',locale); } catch {}
+}
+export const dateText = value => new Date(value).toLocaleString(dateLocale, {dateStyle:'medium', timeStyle:'short'});
 export function icon(name, size = 20) {
   const items = {
     pinpoint:'<path d="M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.6"/>',

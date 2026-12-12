@@ -72,14 +72,14 @@ export async function createGoogleMap(container, status, handlers, key) {
     center:point=>{map.panTo(position(point)); map.setZoom(13);},
     syncTheme:()=>{},
     resize:()=>{},
-    setRoute:geometry=>{
+    setRoute:(geometry,fit=true)=>{
       line?.setMap(null);
       if (!geometry) return;
       const path=geometry.coordinates.map(([lng,lat])=>({lat,lng}));
       line=new Polyline({map,path,strokeColor:'#1769cf',strokeOpacity:0.9,strokeWeight:6});
       const bounds=new google.maps.LatLngBounds();
       path.forEach(point=>bounds.extend(point));
-      if (!bounds.isEmpty()) map.fitBounds(bounds,65);
+      if (fit && !bounds.isEmpty()) map.fitBounds(bounds,65);
     },
     async getRoute(origin, destination, mode) {
       const {Route}=await google.maps.importLibrary('routes');

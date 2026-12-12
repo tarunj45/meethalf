@@ -1,19 +1,53 @@
-import { api, dateText, esc, heading, icon, locationText, modeOptions, presets, root, status, submit } from './common.js';
-import { atlasMarkup, choicesHtml, receipt, refreshMap } from './demo.js';
+import { api, dateText, esc, heading, icon, locationText, modeOptions, preferDateLocale, presets, root, status, submit } from './common.js';
+import { choicesHtml, receipt } from './demo.js';
 import { backendOrigin } from './hosting.js';
 import { createStreetMap } from './street-map.js';
 import { createGoogleMap } from './google-map.js';
 
 const go = path => location.assign(path);
 const claims = () => api('/auth/me');
-const categories = '<option value="">Any seating venue</option>'+['Café','Restaurant','Library','Arts centre','Market','Park','Custom point']
+const categories = '<option value="">Cafés and restaurants</option>'+['Café','Restaurant','Library','Arts centre','Market','Park','Shopping mall','Coworking space','Entertainment','Landmark','Custom point']
   .map(category=>`<option>${category}</option>`).join('');
 const validPoint = ([lat,lon]) => lat!=='' && lon!=='' && Math.abs(Number(lat))<=90 && Math.abs(Number(lon))<=180;
+const fairnessMetrics = [['maximum','Longest trip'],['total','Total travel'],['spread','Travel-time gap']];
+
+function relativeEffort(venue, candidates, key) {
+  const values=candidates.map(candidate=>candidate[key]);
+  const min=Math.min(...values), max=Math.max(...values);
+  return max>min ? (venue[key]-min)/(max-min) : 0;
+}
+
+function drawRadar(canvas, venue, candidates) {
+  const context=canvas.getContext('2d');
+  if (!context) return;
+  const color=getComputedStyle(canvas);
+  const point=(index,radius)=>[160+Math.sin(index*2*Math.PI/3)*radius,96-Math.cos(index*2*Math.PI/3)*radius];
+  const draw=(points, fill=false)=>{
+    context.beginPath();
+    points.forEach(([x,y],index)=>index ? context.lineTo(x,y) : context.moveTo(x,y));
+    context.closePath();
+    if (fill) context.fill();
+    context.stroke();
+  };
+  context.strokeStyle=color.getPropertyValue('--line-strong').trim();
+  for (const radius of [18,36,54]) draw(fairnessMetrics.map((_,index)=>point(index,radius)));
+  context.fillStyle=color.getPropertyValue('--text').trim();
+  context.font='12px sans-serif';
+  context.textAlign='center';
+  fairnessMetrics.forEach(([,label],index)=>{
+    const [x,y]=point(index,index ? 88 : 68);
+    context.fillText(label,x,y+4);
+  });
+  context.fillStyle='#7ca74650';
+  context.strokeStyle='#6e9c3a';
+  context.lineWidth=3;
+  draw(fairnessMetrics.map(([key],index)=>point(index,7+47*relativeEffort(venue,candidates,key))),true);
+}
 
 export async function roomsPage() {
   root.innerHTML = `<div class="wrap article">${heading('Your meetings','Open a room or start a new plan.')}
     <div class="actions"><a class="button primary" href="/meetings/new">Create a meeting ${icon('up',15)}</a><a class="button outline" href="/login" id="sign-in">Sign in</a><button type="button" class="button outline" id="sign-out" hidden>Sign out</button></div>
-    <p class="status" id="rooms-status" role="status">Loading meetings…</p><div id="room-list"></div>
+    <p class="status" id="rooms-status" role="status">Loading meetings…</p><div id="room-list"></div><div id="preferences"></div>
     <a class="text-link" href="/settings/privacy" id="account-privacy" hidden>Account privacy</a>
     </div>`;
   const region=root.querySelector('#rooms-status');
@@ -28,9 +62,55 @@ export async function roomsPage() {
       }));
     }
     status(region,list.length ? '' : 'You don’t have any active rooms. Open an invitation or create a meeting.');
-    root.querySelector('#room-list').innerHTML=list.map(r=>`<a class="room-card" href="/meetings/${esc(r.id)}">
-      <span><strong>${esc(r.title)}</strong>${r.final ? `<small>${esc(dateText(r.final.when))} · ${esc(r.final.name)}</small>` : ''}</span>
-      <span>${r.final?.cancelled ? 'Cancelled' : r.closed ? 'Closed' : r.final ? 'Finalized' : 'Active'} ↗</span></a>`).join('');
+    const drawMeetings=()=>{
+      const groups=[
+        ['Upcoming meetings',list.filter(r=>r.final?.nextWhen && !r.closed).sort((a,b)=>Date.parse(a.final.nextWhen)-Date.parse(b.final.nextWhen))],
+        ['Active rooms',list.filter(r=>!r.closed && !r.final)],
+        ['Recent meetings',list.filter(r=>r.closed || (r.final && !r.final.nextWhen))]
+      ];
+      root.querySelector('#room-list').innerHTML=groups.filter(([,items])=>items.length).map(([title,items])=>`<h2>${title}</h2>
+        ${items.map(r=>`<a class="room-card" href="/meetings/${esc(r.id)}">
+        <span><strong>${esc(r.title)}</strong>${r.final ? `<small>${esc(dateText(r.final.nextWhen || r.final.when))} · ${esc(r.final.name)}</small>` : ''}</span>
+        <span>${r.final?.cancelled ? 'Cancelled' : r.closed ? 'Closed' : r.final ? 'Finalized' : 'Resume'} ↗</span></a>`).join('')}`).join('');
+    };
+    drawMeetings();
+    if (user.signedIn || user.guest) {
+      const settings=await api('/preferences');
+      preferDateLocale(settings.locale);
+      drawMeetings();
+      const panel=root.querySelector('#preferences');
+      panel.innerHTML=`<details class="panel room-settings"><summary>Profile and saved places</summary>
+        <form class="form"><label>Default display name<input name="name" maxlength="60" value="${esc(settings.name || user.name)}"></label>
+        <label>Preferred transport<select name="mode">${modeOptions(settings.mode)}</select></label>
+        <label>Date format<select name="locale"><option value="en">Device default</option><option value="hi">Hindi (India)</option></select></label>
+        <button class="button outline small">Save preferences</button></form><div id="dashboard-places"></div></details>`;
+      const form=panel.querySelector('form');
+      form.elements.locale.value=settings.locale;
+      form.addEventListener('submit',event=>{
+        event.preventDefault();
+        submit(form.querySelector('button'),region,async()=>{
+          const updated=await api('/preferences',Object.fromEntries(new FormData(form)),'PATCH');
+          preferDateLocale(updated.locale);
+          drawMeetings();
+          status(region,'Preferences saved.');
+        });
+      });
+      function showPlaces(places) {
+        const container=panel.querySelector('#dashboard-places');
+        container.innerHTML=places.length ? places.map(place=>`<div class="strip"><span>${esc(place.label)}</span>
+          <button class="button outline small" type="button" data-place="${esc(place.id)}" aria-label="Remove ${esc(place.label)}">Remove</button></div>`).join('')
+          : '<p class="state-note">Save a private place from a meeting room to see it here.</p>';
+      }
+      panel.addEventListener('click',event=>{
+        const button=event.target.closest('[data-place]');
+        if (button) submit(button,region,async()=>{
+          const updated=await api('/preferences/places/'+encodeURIComponent(button.dataset.place),{},'DELETE');
+          showPlaces(updated.places);
+          status(region,'Saved place removed.');
+        });
+      });
+      showPlaces(settings.places);
+    }
   } catch (error) { status(region,error.message,true); }
 }
 
@@ -38,6 +118,8 @@ export function createForm() {
   return `<form id="create-room" class="form" method="post">
     <label>Meeting name<input name="title" placeholder="Saturday coffee" required maxlength="100"></label>
     <label>Your display name<input name="name" autocomplete="nickname" required maxlength="60"></label>
+    <details class="room-settings"><summary>Budget currency</summary><label>Room currency
+      <select name="currency"><option>INR</option><option>USD</option><option>EUR</option><option>GBP</option></select></label></details>
     <button class="button primary">Create room ${icon('arrow',16)}</button></form>
     <p class="status" id="create-status" role="status"></p><p class="state-note">Start without an account. Return to your guest meetings from this browser.</p>`;
 }
@@ -52,8 +134,8 @@ export function wireCreateForm() {
       go('/meetings/'+room.id);
     });
   });
-  claims().then(user=>{
-    if (user.name && !form.elements.name.value) form.elements.name.value=user.name;
+  api('/preferences').then(settings=>{
+    if (settings.name && !form.elements.name.value) form.elements.name.value=settings.name;
   }).catch(()=>{});
 }
 
@@ -95,15 +177,19 @@ export function joinPage(token) {
 function passport(room) {
   if (!room.final) return '<p class="state-note">The Meeting Passport is available when the host finalizes a venue and time.</p>';
   const position = room.final.point.map(Number).join(',');
-  return `<section class="panel passport"><h2>Meeting Passport</h2><p><strong>${esc(room.final.name)}</strong><br>${esc(dateText(room.final.when))}</p>
+  const arrivalBuffer=room.final.arrivalBuffer ?? 5;
+  const next=room.final.nextWhen;
+  const departure=room.final.nextDeparture;
+  return `<section class="panel passport"><h2>Meeting Passport</h2><p><strong>${esc(room.final.name)}</strong><br>${esc(dateText(next || room.final.when))}</p>
     ${room.final.cancelled ? '<p role="status">This meeting was cancelled.</p>' : `<p>${room.final.duration || 60} minutes${room.final.occurrences > 1 ? ` · ${room.final.occurrences} weekly meetings (fixed UTC time)` : ''}</p>
-    ${room.final.departure ? `<ol><li>Leave at <strong>${esc(dateText(room.final.departure))}</strong></li>
+    ${next && departure ? `<ol class="departure-timeline"><li>Leave at <strong>${esc(dateText(departure))}</strong></li>
     ${room.final.travelMinutes != null ? `<li>Allow about ${Math.ceil(room.final.travelMinutes)} minutes for travel</li>` : ''}
-    <li>Arrive five minutes before the meeting</li></ol>` : ''}`}
+    <li>Arrive at <strong>${esc(dateText(Date.parse(next)-arrivalBuffer*60000))}</strong></li></ol>` : ''}`}
     <p class="state-note">${esc(room.final.source)}</p>
     <div class="actions"><a class="button primary small" href="/api/v1/rooms/${esc(room.id)}/calendar">Download calendar</a>
     <a class="button outline small" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(position)}" target="_blank" rel="noopener noreferrer">Open in Google Maps ↗</a>
     <button class="button outline small" type="button" data-action="passport-qr">Itinerary QR</button>
+    <button class="button outline small" type="button" data-action="share-passport">Share meeting details</button>
     ${room.isHost && !room.closed ? '<button class="button outline small" type="button" data-action="close">Cancel meeting</button>' : ''}
     </div><div data-qr-output></div>
     ${room.final.cancelled ? '' : `<details class="room-settings"><summary>Get directions</summary>
@@ -120,19 +206,18 @@ export async function roomPage(id, tab) {
     return;
   }
   const path='/rooms/'+id;
-  let room, chosen, clearMap, street, invitation='', active=false;
-  let providerInfo={}, mapLoading, journeyKey, journeyDetails;
+  let room, chosen, street, invitation='', active=false;
+  let providerInfo={}, mapLoading, journeyKey, journeyDetails, profile={places:[]}, online=new Set(), animation;
   try { invitation=sessionStorage.getItem('meethalf-invite:'+id)||''; } catch {}
   root.innerHTML=`<div class="wrap workbench">
     <div class="page-heading"><a class="text-link" href="/meetings">${icon('left',15)} My meetings</a><h1 id="room-title">Opening meeting…</h1></div>
     <div class="strip"><span class="room-status micro" id="connection">Connecting</span><span class="state-note" id="room-context"></span></div>
     <p class="status" id="room-status" role="status"></p>
     <div class="work-grid"><div>
-      <div class="strip"><button type="button" class="button outline small" data-action="street">Show street map</button>
-        <span class="state-note" id="map-credit">Street data © OpenStreetMap contributors</span></div>
-      ${atlasMarkup('Private room')}
-      <div id="street-panel" hidden>
+      <div class="strip"><h2>Meeting map</h2><span class="state-note" id="map-credit">Street data © OpenStreetMap contributors</span></div>
+      <div id="street-panel">
         <div class="street-map" id="street-map" aria-label="Interactive street map"></div>
+        <button type="button" class="button outline small" data-action="street" hidden>Retry street map</button>
         <div class="actions below" id="street-picks">
           <button type="button" class="button outline small" data-action="pin-origin">Place my origin</button>
           <button type="button" class="button outline small" data-action="pin-venue" hidden>Place a venue</button>
@@ -149,6 +234,10 @@ export async function roomPage(id, tab) {
       <label>Longitude<input name="lon" type="number" step="any" min="-180" max="180" required></label>
       <label>Transport<select name="mode" aria-label="Transport">${modeOptions()}</select></label>
       <label>Maximum minutes<input name="limit" type="number" min="1" max="360" placeholder="Any"></label></div>
+      <details class="room-settings"><summary>Transport budget</summary><div class="controls">
+      <label>Estimated cost per km (<span data-room-currency></span>)<input name="cost" type="number" min="0" max="100000" step="0.01"></label>
+      <label>Maximum one-way cost (<span data-room-currency></span>)<input name="budget" type="number" min="0" max="1000000" step="0.01"></label></div>
+      <p class="state-note">Use your own rate. Estimates cover transport only.</p></details>
       <div class="actions"><button type="button" class="button outline small" data-action="position">${icon('pinpoint',15)} Use my location</button>
       <button type="button" class="button outline small" data-action="clear">Clear origin</button>
       <button type="button" class="button outline small" data-action="reverse" hidden>Look up address at pin</button></div>
@@ -156,7 +245,7 @@ export async function roomPage(id, tab) {
       <button class="button primary">Save origin and mark ready</button></form>
       <form class="form" id="geocode-form" method="post" hidden><label>Find an address<input name="address" maxlength="180" required minlength="3"></label><button class="button outline small">Search address</button><div id="geocode-options"></div></form>
       <form class="form" id="saved-origin-form" method="post"><label>Place name<input name="label" maxlength="60" required placeholder="Home"></label>
-      <div class="actions"><button class="button outline small">Save these coordinates on this device</button></div>
+      <div class="actions"><button class="button outline small">Save my private place</button></div>
       <div id="saved-origins"></div></form>
       </details><p class="state-note" id="origin-retention" hidden>Starting points were cleared when the room closed for changes.</p>
       <details class="room-settings" id="schedule-panel" hidden><summary>Find a time that works</summary>
@@ -184,20 +273,19 @@ export async function roomPage(id, tab) {
     return date.toISOString().slice(0,16);
   };
 
-  function readPlaces() {
+  function localPlaces() {
     try { return JSON.parse(localStorage.getItem('meethalf-places:'+room.self)) || []; }
     catch { return []; }
   }
 
-  function renderPlaces() {
-    root.querySelector('#saved-origins').innerHTML=readPlaces().map((place,index)=>`<div class="actions">
-      <button type="button" data-action="use-saved-place" data-place="${index}" class="button outline small">Use ${esc(place.label)}</button>
-      <button type="button" data-action="delete-saved-place" data-place="${index}" class="button outline small" aria-label="Delete ${esc(place.label)}">Remove</button></div>`).join('');
+  function readPlaces() {
+    return [...profile.places, ...localPlaces().map((place, localIndex)=>({...place,localIndex}))];
   }
 
-  function savePlaces(places) {
-    localStorage.setItem('meethalf-places:'+room.self,JSON.stringify(places));
-    renderPlaces();
+  function renderPlaces() {
+    root.querySelector('#saved-origins').innerHTML=readPlaces().map((place,index)=>`<div class="actions">
+      <button type="button" data-action="use-saved-place" data-place="${index}" class="button outline small">Use ${esc(place.label)}${place.id ? '' : ' (this device)'}</button>
+      <button type="button" data-action="delete-saved-place" data-place="${index}" class="button outline small" aria-label="Delete ${esc(place.label)}">Remove</button></div>`).join('');
   }
 
   function renderForecastControl() {
@@ -240,21 +328,28 @@ export async function roomPage(id, tab) {
     const person=own();
     origin.elements.lat.value=person.point?.[0] ?? '';
     origin.elements.lon.value=person.point?.[1] ?? '';
-    origin.elements.mode.value=person.mode;
+    origin.elements.mode.value=person.hasOrigin || person.mode!=='drive' ? person.mode : profile.mode || person.mode;
     origin.elements.limit.value=person.limit ?? '';
+    origin.elements.cost.value=person.costPerKm ?? '';
+    origin.elements.budget.value=person.budget ?? '';
     origin.elements.consent.checked=person.hasOrigin && Boolean(person.point);
     dirty=false;
   }
 
   function renderHost() {
-    if (!room.isHost || locked()) { host.innerHTML=''; return; }
+    if (!room.isHost || locked()) {
+      host.innerHTML=room.isHost && room.closed && !room.final ?
+        '<button class="button outline" type="button" data-action="reopen">Reopen room</button>' : '';
+      return;
+    }
     const selection=host.querySelector('[name=preset]')?.value || room.results?.preset || 'balanced';
-    const category=host.querySelector('#rank-form [name=category]')?.value || '';
-    const wheelchair=host.querySelector('[name=wheelchair]')?.checked;
+    const category=host.querySelector('#rank-form [name=category]')?.value ?? room.results?.category ?? '';
+    const wheelchair=host.querySelector('[name=wheelchair]')?.checked ?? room.results?.wheelchair;
     const meetingTime=host.querySelector('[name=when]')?.value || dateValue();
     const finalVenue=host.querySelector('#final-form [name=candidate]')?.value || '';
     const duration=host.querySelector('[name=duration]')?.value || 60;
     const occurrences=host.querySelector('[name=occurrences]')?.value || 1;
+    const arrivalBuffer=host.querySelector('[name=arrival_buffer]')?.value ?? 5;
     const venueOpen=host.querySelector('details')?.open;
     const existingVenue = Object.fromEntries(new FormData(host.querySelector('#venue-form') || document.createElement('form')));
     host.innerHTML=`<section class="panel"><h2>Host controls</h2>
@@ -272,7 +367,7 @@ export async function roomPage(id, tab) {
       <label class="check"><input type="checkbox" name="accessible" ${existingVenue.accessible?'checked':''}> Confirmed wheelchair-accessible venue</label>
       <button class="button outline small">Add venue</button></form>
       <p class="state-note">${room.manual.length ? room.manual.map(v=>esc(v.name)).join(' · ') : 'Add alternatives by coordinates or use the configured venue provider.'}</p></details>
-      <form class="form" id="rank-form" method="post"><label>Optimization<select name="preset">${presets}</select></label>
+      <form class="form" id="rank-form" method="post"><label>Optimization<select name="preset">${presets}<option value="budget">Lowest estimated transport cost</option></select></label>
       <label>Venue category<select name="category">${categories}</select></label>
       <label class="check"><input type="checkbox" name="wheelchair" ${wheelchair?'checked':''}> Match known wheelchair-accessible venues only</label>
       <button class="button primary">Compare venues ${icon('arrow',15)}</button></form>
@@ -280,6 +375,7 @@ export async function roomPage(id, tab) {
       <label>Meeting time<input type="datetime-local" name="when" value="${esc(meetingTime)}" required></label>
       <div class="controls"><label>Duration in minutes<input type="number" name="duration" min="15" max="480" value="${esc(duration)}" required></label>
       <label>Weekly occurrences, including the first<input type="number" name="occurrences" min="1" max="12" value="${esc(occurrences)}" required></label></div>
+      <label>Arrive this many minutes early<input type="number" name="arrival_buffer" min="0" max="60" value="${esc(arrivalBuffer)}" required></label>
       <label>Final venue<select name="candidate"><option value="">Most votes · ranking breaks ties</option>
       ${room.results.candidates.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label><button class="button outline">Finalize meeting</button></form>`:''}
       </section>`;
@@ -300,25 +396,45 @@ export async function roomPage(id, tab) {
     if (key!==journeyKey) {
       journeyKey=key;
       journeyDetails=null;
+      cancelAnimationFrame(animation);
       root.querySelector('#journey-details').replaceChildren();
       street?.setRoute(null);
       street?.setRings?.(null);
     }
     results.innerHTML=room.results ? `<h3 class="below">Recommended venues</h3><p class="state-note">${esc(room.results.source)}</p>
-      <div class="results">${choicesHtml(candidates,chosen,totals)}</div>
+      ${!candidates.length ? '<p>None of the venues fit the current travel, budget, or accessibility limits. Update the filters or pin another venue.</p>' : ''}
+      <div class="results">${choicesHtml(candidates.slice(0,6),chosen,totals)}</div>
+      ${candidates.length>6 ? `<details class="room-settings" ${candidates.findIndex(c=>c.id===chosen)>=6?'open':''}>
+        <summary>Show ${candidates.length-6} more venues</summary><div class="results">${choicesHtml(candidates.slice(6),chosen,totals,6)}</div></details>` : ''}
+      ${candidate ? `<section class="room-settings"><h3>${esc(candidate.name)}</h3>
+        ${candidate.address ? `<p>${esc(candidate.address)}</p>` : ''}
+        <p class="state-note">Wheelchair access ${candidate.accessible===true?'reported as accessible':candidate.accessible===false?'reported as unavailable':'unverified'}.</p>
+        ${candidate.hours ? `<p class="state-note">Hours as listed · ${esc(candidate.hours)}</p>` : ''}
+        ${candidate.phone ? `<p class="state-note">${esc(candidate.phone)}</p>` : ''}
+        ${candidate.website ? `<a class="text-link" href="${esc(candidate.website)}" target="_blank" rel="noopener noreferrer">Venue website ↗</a>` : ''}
+        ${candidate.groupCost != null ? `<p class="state-note">Estimated group transport · ${esc(room.currency)} ${candidate.groupCost.toFixed(2)}</p>` : ''}
+        ${candidate.id.startsWith('osm-') ? `<p class="state-note">${candidate.cachedVenue?'Saved venue listing · ':''}© OpenStreetMap contributors</p>` : ''}</section>` : ''}
       ${candidate && !locked() ? `<button type="button" class="button primary small below" data-action="vote">${room.votes[room.self]===chosen ? 'Your vote is here' : 'Vote for this venue'}</button>` : ''}
       ${candidate && !locked() && own().point ? `<div class="actions"><button class="button outline small" type="button" data-action="directions">Show my route</button>
-      ${providerInfo.roadGeometry && !providerInfo.googleMapsKey ? '<button class="button outline small" type="button" data-action="rings">Show 10-, 20- and 30-minute time rings</button>' : ''}</div>` : ''}
+      ${providerInfo.roadGeometry && !providerInfo.googleMapsKey ? '<button class="button outline small" type="button" data-action="rings">Show travel-time rings</button>' : ''}</div>` : ''}
       ${receipt(candidate,room.participants,candidates.filter(c=>c.id!==chosen),false)}
+      ${candidate ? `<details class="room-settings"><summary>Fairness Radar and what-if comparison</summary>
+        <canvas class="fairness-radar" width="320" height="170" aria-label="Relative travel effort chart. Exact values appear in the fairness receipt." role="img"></canvas>
+        <p class="state-note">Closer to the center means a lower travel cost on that measure.</p>
+        <form id="what-if" class="form"><div class="controls">
+        ${fairnessMetrics.map(([key,label])=>`<label>${label} importance<input type="number" name="${key}" value="1" min="0" max="100" required></label>`).join('')}
+        </div><button class="button outline small">Try these weights</button><output aria-live="polite"></output></form>
+      </details>
+      <details class="room-settings"><summary>Recommendation steps</summary>
+        <ol><li>Use each participant’s private starting point and selected mode.</li>
+        <li>Search public venues across the area between participants and include places pinned by the host.</li>
+        <li>Calculate a travel-time matrix for ${room.results.candidateCount ?? (candidates.length+Object.keys(room.results.rejected).length)} venues.</li>
+        <li>Filter by reachability, travel limits, accessibility and any supplied budgets.</li>
+        <li>Rank ${candidates.length} eligible venues with the host’s optimization setting.</li></ol></details>` : ''}
       ${Object.keys(room.results.rejected).length ? `<p class="state-note">Excluded venues · ${Object.values(room.results.rejected).map(esc).join(' · ')}</p>`:''}` :
       '<p class="state-note below">Recommendations appear after the host compares venues.</p>';
-    clearMap?.();
-    if (street && !root.querySelector('#street-panel').hidden) {
-      street.update({origin:own(),venues:[...candidates,...room.manual],chosen,final:room.final});
-    } else {
-      clearMap=refreshMap(root.querySelector('.atlas'),{city:'Private room',source:room.results?.source || 'Your origin and candidate locations',
-        participants:room.participants,candidates:[...candidates,...room.manual]},candidate || room.final || room.manual[0]);
-    }
+    street?.update({origin:own(),venues:[...candidates.slice(0,6),...(candidate ? [candidate] : []),...room.manual],chosen,final:room.final});
+    if (candidate) drawRadar(results.querySelector('canvas'),candidate,candidates);
   }
 
   function render(incoming) {
@@ -326,10 +442,13 @@ export async function roomPage(id, tab) {
     room=incoming;
     document.title=room.title+' · MeetHalf';
     root.querySelector('#room-title').textContent=room.title;
+    for (const element of root.querySelectorAll('[data-room-currency]')) element.textContent=room.currency;
     root.querySelector('#room-context').textContent=(room.closed?'Closed':room.final?'Finalized':'Open')+' · expires '+dateText(room.expires*1000);
     root.querySelector('#room-people').innerHTML=room.participants.map(p=>`<li><i class="legend-dot" style="--route:${esc(p.color)}"></i><span><b>${esc(p.name)}${p.id===room.self?' (you)':''}</b>
       <small>${locked()?'Origin cleared':p.hasOrigin?'Origin saved':'Waiting for origin'}</small></span>
-      <span>${room.closed?'Closed':room.final?'Plan set':p.ready?'Ready':'Waiting'}
+      <span><span>${room.closed?'Closed':room.final?'Plan set':p.ready?'Ready':'Waiting'}</span>
+      <small data-online="${esc(p.id)}">${online.has(p.id)?'Online':'Offline'}</small>
+      ${room.votes[p.id] ? '<small>Voted</small>' : ''}
       ${room.isHost && !locked() && p.id!==room.self ? `<button type="button" class="button outline small" data-action="remove-member" data-member="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}</span></li>`).join('');
     root.querySelector('[data-action=leave]').hidden=room.isHost;
     root.querySelector('#origin-section').hidden=Boolean(locked());
@@ -356,24 +475,42 @@ export async function roomPage(id, tab) {
     return;
   }
 
+  api('/preferences').then(settings=>{
+    profile=settings;
+    preferDateLocale(settings.locale);
+    renderPlaces();
+    syncOrigin();
+  }).catch(()=>{});
+  async function refreshPresence() {
+    if (!active || document.visibilityState==='hidden' || room.closed) return;
+    try {
+      online=new Set((await api(path+'/presence',{})).online);
+      for (const label of root.querySelectorAll('[data-online]')) {
+        label.textContent=online.has(label.dataset.online) ? 'Online' : 'Offline';
+      }
+    } catch {
+      for (const label of root.querySelectorAll('[data-online]')) label.textContent='Presence unavailable';
+    }
+  }
+  const presenceInterval=setInterval(refreshPresence,25000);
+  refreshPresence();
+
   const providersReady=api('/providers/status').then(info=>{
     providerInfo=info;
     if (info.geocoding && !locked()) { address.hidden=false; address.style.display=''; }
     root.querySelector('[data-action=reverse]').hidden=!info.geocoding;
-    if (info.googleMapsKey && !street) root.querySelector('[data-action=street]').textContent='Show Google Maps';
     renderResults();
     renderForecastControl();
   }).catch(()=>{});
 
   async function openMap() {
     await providersReady;
-    const panel=root.querySelector('#street-panel'), atlas=root.querySelector('.atlas');
     const toggle=root.querySelector('[data-action=street]');
-    panel.hidden=false;
-    atlas.hidden=true;
-    toggle.textContent='Show atlas summary';
+    const mapElement=root.querySelector('#street-map');
     const streetStatus=root.querySelector('#street-status');
     const report=message=>status(streetStatus,message);
+    toggle.hidden=true;
+    mapElement.hidden=false;
     const handlers={
       initial:own().point || room.final?.point || room.manual[0]?.point,
       picked:(target,point)=>{
@@ -408,10 +545,11 @@ export async function roomPage(id, tab) {
       street.resize();
       renderResults();
     } catch {
-      panel.hidden=true;
-      atlas.hidden=false;
-      toggle.textContent='Show street map';
-      throw new Error('The street map could not load. The venue list and coordinates are still available.');
+      mapElement.hidden=true;
+      toggle.hidden=false;
+      const message='The street map could not load. You can still search addresses and use the venue list.';
+      report(message);
+      throw new Error(message);
     } finally { mapLoading=null; }
   }
 
@@ -429,6 +567,7 @@ export async function roomPage(id, tab) {
     const region=root.querySelector('#journey-details');
     region.innerHTML=`<p><strong>${Number.isFinite(details.minutes) ? Math.ceil(details.minutes)+' min' : 'Duration unavailable'} · ${Number.isFinite(details.kilometers) ? details.kilometers.toFixed(1)+' km' : 'Distance unavailable'}</strong> · ${esc(details.source)}</p>
       ${(details.warnings || []).map(warning=>`<p class="state-note">${esc(warning)}</p>`).join('')}
+      ${details.geometry ? '<button type="button" class="button outline small" data-action="replay-route">Replay route on map</button>' : ''}
       ${Number.isFinite(details.kilometers) ? `<details class="room-settings"><summary>Estimate travel cost and emissions</summary>
         <form class="form" id="estimate-form"><div class="controls">
         <label>Your cost per km<input type="number" min="0" max="100000" name="price" step="any" placeholder="Optional"></label>
@@ -486,27 +625,37 @@ export async function roomPage(id, tab) {
     } catch { useStream(); retrySocket(); }
   }
   connectSocket();
+  openMap().catch(()=>{});
   const themeWatcher=new MutationObserver(()=>street?.syncTheme());
   themeWatcher.observe(document.documentElement,{attributeFilter:['data-theme']});
-  addEventListener('pagehide',()=>{active=false;clearInterval(heartbeat);clearInterval(polling);clearTimeout(reconnect);socket?.close();stream?.close();street?.close();themeWatcher.disconnect();},{once:true});
+  addEventListener('pagehide',()=>{active=false;cancelAnimationFrame(animation);clearInterval(heartbeat);clearInterval(polling);clearInterval(presenceInterval);clearTimeout(reconnect);socket?.close();stream?.close();street?.close();themeWatcher.disconnect();},{once:true});
 
   origin.addEventListener('input',()=>{dirty=true;});
   const placesForm=root.querySelector('#saved-origin-form');
   placesForm.addEventListener('submit',event=>{
     event.preventDefault();
-    submit(placesForm.querySelector('button'),region,()=>{
+    submit(placesForm.querySelector('button'),region,async()=>{
       const point=[origin.elements.lat.value,origin.elements.lon.value];
       if (!validPoint(point)) throw new Error('Choose starting coordinates before saving a place.');
       const label=placesForm.elements.label.value.trim();
       if (!label) throw new Error('Enter a place name.');
-      const places=readPlaces().filter(place=>place.label!==label);
-      if (places.length>=12) throw new Error('Remove a saved place before adding another.');
-      savePlaces([...places,{label,point:point.map(Number),mode:origin.elements.mode.value,limit:origin.elements.limit.value}]);
+      profile=await api('/preferences/places',{label,point:point.map(Number),mode:origin.elements.mode.value,
+        limit:Number(origin.elements.limit.value)||null});
+      renderPlaces();
       placesForm.reset();
-      status(region,'Place saved on this device.');
+      status(region,'Place saved privately to your MeetHalf profile.');
     });
   });
   root.addEventListener('submit',event=>{
+    if (event.target.id==='what-if') {
+      event.preventDefault();
+      const form=event.target, data=new FormData(form), candidates=room.results.candidates;
+      const score=venue=>fairnessMetrics.reduce((total,[key])=>total+Number(data.get(key))*relativeEffort(venue,candidates,key),0);
+      const best=[...candidates].sort((a,b)=>score(a)-score(b)||a.maximum-b.maximum||a.total-b.total)[0];
+      form.querySelector('output').textContent=fairnessMetrics.some(([key])=>Number(data.get(key))>0) ?
+        `Suggested venue · ${best.name}. Longest trip ${Math.ceil(best.maximum)} min. No votes changed.` : 'Give at least one measure a positive weight.';
+      return;
+    }
     if (event.target.id!=='estimate-form' || !journeyDetails) return;
     event.preventDefault();
     const form=event.target, data=new FormData(form), totals=[];
@@ -533,7 +682,9 @@ export async function roomPage(id, tab) {
     const data=new FormData(origin);
     submit(origin.querySelector('button[type=submit], button:not([type])'),region,async()=>{
       render(await api(path+'/participants/me',{point:[Number(data.get('lat')),Number(data.get('lon'))],
-        mode:data.get('mode'),limit:Number(data.get('limit'))||null,consent:data.has('consent'),ready:true},'PATCH'));
+        mode:data.get('mode'),limit:Number(data.get('limit'))||null,consent:data.has('consent'),ready:true,
+        cost_per_km:data.get('cost')===''?null:Number(data.get('cost')),
+        budget:data.get('budget')===''?null:Number(data.get('budget'))},'PATCH'));
       syncOrigin(true);
       status(region,'Your private origin is saved.');
     });
@@ -559,12 +710,20 @@ export async function roomPage(id, tab) {
         form.reset(); render(incoming); status(region,'Venue added.');
       }
       if (form.id==='final-form') render(await api(path+'/finalize',{candidate:data.get('candidate')||null,
-        when:new Date(data.get('when')).toISOString(),duration:Number(data.get('duration')),occurrences:Number(data.get('occurrences'))}));
+        when:new Date(data.get('when')).toISOString(),duration:Number(data.get('duration')),occurrences:Number(data.get('occurrences')),
+        arrival_buffer:Number(data.get('arrival_buffer'))}));
     });
   });
   root.addEventListener('click',event=>{
     const option=event.target.closest('[data-candidate]');
-    if (option) {chosen=option.dataset.candidate;renderResults();[...results.querySelectorAll('[data-candidate]')].find(el=>el.dataset.candidate===chosen)?.focus();return;}
+    if (option) {
+      chosen=option.dataset.candidate;
+      renderResults();
+      const selected=room.results.candidates.find(candidate=>candidate.id===chosen);
+      if (selected) street?.center(selected.point);
+      [...results.querySelectorAll('[data-candidate]')].find(el=>el.dataset.candidate===chosen)?.focus();
+      return;
+    }
     const addressButton=event.target.closest('[data-address]');
     if (addressButton) {
       const point=geocodes[+addressButton.dataset.address].point;
@@ -615,17 +774,23 @@ export async function roomPage(id, tab) {
       return;
     }
     if (action==='street') {
-      submit(button,region,async()=>{
-        const panel=root.querySelector('#street-panel'), atlas=root.querySelector('.atlas');
-        if (panel.hidden) {
-          await openMap();
-        } else {
-          panel.hidden=true;
-          atlas.hidden=false;
-          button.textContent=providerInfo.googleMapsKey ? 'Show Google Maps' : 'Show street map';
-          renderResults();
-        }
-      });
+      submit(button,region,openMap);
+      return;
+    }
+    if (action==='replay-route' && journeyDetails?.geometry) {
+      const geometry=journeyDetails.geometry, points=geometry.coordinates;
+      cancelAnimationFrame(animation);
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        street.setRoute(geometry);
+        return;
+      }
+      const start=performance.now();
+      const frame=now=>{
+        const end=Math.min(points.length,Math.max(2,Math.ceil(points.length*(now-start)/1800)));
+        street.setRoute({...geometry,coordinates:points.slice(0,end)},false);
+        if (end<points.length) animation=requestAnimationFrame(frame);
+      };
+      animation=requestAnimationFrame(frame);
       return;
     }
     if (action==='position') {
@@ -644,12 +809,15 @@ export async function roomPage(id, tab) {
         const index=Number(button.dataset.place), places=readPlaces(), place=places[index];
         if (!place) return;
         if (action==='delete-saved-place') {
-          savePlaces(places.filter((_,i)=>i!==index));
+          if (place.id) profile=await api('/preferences/places/'+encodeURIComponent(place.id),{},'DELETE');
+          else localStorage.setItem('meethalf-places:'+room.self,
+            JSON.stringify(localPlaces().filter((_,i)=>i!==place.localIndex)));
+          renderPlaces();
           status(region,'Saved place removed.');
         } else {
           [origin.elements.lat.value,origin.elements.lon.value]=place.point;
           origin.elements.mode.value=place.mode;
-          origin.elements.limit.value=place.limit;
+          origin.elements.limit.value=place.limit ?? '';
           origin.elements.consent.checked=false;
           dirty=true;
           status(region,'Review the coordinates and save your origin for this meeting.');
@@ -680,7 +848,7 @@ export async function roomPage(id, tab) {
           const featureCollection=await api(url+'?rings=true');
           if (key!==journeyKey) return;
           street.setRings?.(featureCollection);
-          status(region,'Travel-time rings to the venue shown in green (10 min), blue (20 min) and purple (30 min).');
+          status(region,'Travel-time rings · 15 min green · 30 min blue · 45 min orange · 60 min purple.');
           return;
         }
         const details=street.getRoute ? await street.getRoute(point,candidate.point,mode) :
@@ -698,6 +866,9 @@ export async function roomPage(id, tab) {
         output.textContent=weather ?
           `${dateText(result.when)} · ${weather.temperatureC ?? '—'} °C · ${weather.precipitationPercent ?? '—'}% precipitation chance · ${weather.source}`
           : 'A forecast is unavailable for the next meeting time.';
+        if (weather?.precipitationPercent>=50 && room.final.category==='Park') {
+          output.append(' Consider a sheltered meeting spot.');
+        }
       }
       if (action==='clear') {
         render(await api(path+'/participants/me',{point:null,mode:own().mode},'PATCH'));syncOrigin(true);status(region,'Your origin was removed.');
@@ -721,6 +892,25 @@ export async function roomPage(id, tab) {
       }
       if (action==='vote') {render(await api(path+'/votes',{candidate:chosen}));status(region,'Vote saved.');}
       if (action==='close' && confirm(room.final ? 'Cancel this meeting for everyone?' : 'Close this meeting and clear all starting points?')) render(await api(path+'/close',{}));
+      if (action==='reopen') {
+        const incoming=await api(path+'/reopen',{});
+        invitation=incoming.invite;
+        try {sessionStorage.setItem('meethalf-invite:'+room.id,invitation);} catch {}
+        render(incoming);
+        refreshPresence();
+      }
+      if (action==='share-passport') {
+        const text=[room.title,room.final.name,dateText(room.final.nextWhen || room.final.when),
+          room.final.cancelled ? 'Cancelled' : ''].filter(Boolean).join(' · ');
+        const url=location.origin+'/meetings/'+room.id+'/itinerary';
+        if (navigator.share) {
+          try {await navigator.share({title:room.title,text,url});}
+          catch (error) {if (error.name!=='AbortError') throw error;}
+        } else {
+          await navigator.clipboard.writeText(text+'\n'+url);
+          status(region,'Meeting details copied.');
+        }
+      }
       if (action==='leave' && confirm('Leave this meeting and remove your starting point?')) {
         await api(path+'/participants/me',{},'DELETE');
         go('/meetings');

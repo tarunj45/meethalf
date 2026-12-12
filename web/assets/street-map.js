@@ -20,7 +20,7 @@ const defaultCenter = [20.5937, 78.9629];
 export async function createStreetMap(container, status, handlers) {
   const {Map, Marker, NavigationControl, ScaleControl, LngLatBounds} = await library();
   const prefersDark = () => document.documentElement.dataset.theme === 'dark';
-  const style = () => 'https://tiles.openfreemap.org/styles/' + (prefersDark() ? 'dark' : 'positron');
+  const style = () => 'https://tiles.openfreemap.org/styles/' + (prefersDark() ? 'dark' : 'liberty');
   const map = new Map({
     container, style:style(), center:toLngLat(handlers.initial || defaultCenter),
     zoom:handlers.initial ? 12 : 4, maxZoom:19, cooperativeGestures:true
@@ -96,7 +96,7 @@ export async function createStreetMap(container, status, handlers) {
     }
     if (!map.getLayer('time-rings')) {
       map.addLayer({id:'time-rings',source:'time-rings',type:'fill',paint:{
-        'fill-color':['match',['get','minutes'],10,'#2d8a56',20,'#287acc','#7663c2'],
+        'fill-color':['match',['get','minutes'],15,'#2d8a56',30,'#287acc',45,'#d17222','#7663c2'],
         'fill-opacity':0.23,'fill-outline-color':'#5366bb'}});
       map.addLayer({id:'private-route',source:'private-route',type:'line',paint:{
         'line-color':'#076ed3','line-width':5}});
@@ -119,7 +119,7 @@ export async function createStreetMap(container, status, handlers) {
     },
     syncTheme: () => { if(prefersDark()!==dark){dark=prefersDark();styleReady=false;map.setStyle(style(),{diff:false});} },
     center: point => map.easeTo({center:toLngLat(point),zoom:13,duration:350}),
-    setRoute: geometry=>{route=geometry; renderJourney(); if (geometry) fitJourney(geometry.coordinates);},
+    setRoute: (geometry,fit=true)=>{route=geometry; renderJourney(); if (geometry && fit) fitJourney(geometry.coordinates);},
     setRings: collection=>{
       rings=collection;
       renderJourney();

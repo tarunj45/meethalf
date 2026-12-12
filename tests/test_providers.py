@@ -66,3 +66,17 @@ class OpenrouteServiceTests(unittest.TestCase):
         self.assertEqual(route["geometry"], geometry)
         self.assertEqual((route["minutes"],route["kilometers"]), (9,1.5))
         self.assertEqual(json.loads(fetch.call_args.args[1])["coordinates"], [[75,26],[76,27]])
+
+    def test_road_corridor_expands_venue_search_past_the_geographic_center(self):
+        people=[{"point":(26.88,75.75),"mode":"walk"},{"point":(26.88,75.85),"mode":"walk"}]
+        connector={"geometry":{"coordinates":[[75.75,26.88],[75.80,26.94],[75.85,26.88]]}}
+        venue={"point":(26.94,75.80),"id":"coffee","name":"Market café","category":"Café","accessible":None}
+        with patch.object(providers,"ORS_KEY","test-key"),patch.object(
+                providers,"route",return_value=connector),patch.object(
+                providers,"openrouteservice_matrix",return_value=[[15],[15]]),patch.object(
+                providers,"discover",return_value=[venue]) as discover:
+            venues,matrix,_=providers.recommend_inputs(people,[])
+        self.assertAlmostEqual(discover.call_args.args[0][0],26.94,places=4)
+        self.assertAlmostEqual(discover.call_args.args[0][1],75.80,places=4)
+        self.assertGreaterEqual(len(discover.call_args.args[3]),2)
+        self.assertEqual((venues,matrix),([venue],[[15],[15]]))

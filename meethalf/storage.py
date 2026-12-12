@@ -42,13 +42,34 @@ def execute(conn, sql, params=()):
     return conn.execute(sql.replace("?", "%s") if POSTGRES else sql, params)
 
 
+def run_migration(conn, file):
+    for statement in (MIGRATIONS / file).read_text(encoding="utf-8").split(";"):
+        if statement.strip():
+            execute(conn, statement)
+
+
+def has_profile_schema(conn):
+    if POSTGRES:
+        return bool(execute(conn, "SELECT to_regclass('preferences')").fetchone()[0])
+    return bool(execute(conn, "SELECT 1 FROM sqlite_master WHERE name='preferences'").fetchone())
+
+
+def initialize_profile_schema(conn):
+    # Vercel starts without running lifespan migrations. New feature tables are
+    # initialized on demand under the same transaction lock as other writes.
+    if not has_profile_schema(conn):
+        run_migration(conn, "005_profiles_presence.sql")
+        if POSTGRES:
+            for table in ("preferences", "room_presence"):
+                execute(conn, f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+
+
 def migrate():
     with connect(write=True) as conn:
         portable = ("001_initial.sql", "003_socket_tickets.sql")
         for file in portable + (("002_postgis.sql", "004_lock_down_data_api.sql") if POSTGRES else ()):
-            for statement in (MIGRATIONS / file).read_text(encoding="utf-8").split(";"):
-                if statement.strip():
-                    execute(conn, statement)
+            run_migration(conn, file)
+        initialize_profile_schema(conn)
 
 
 def get_room(conn, room_id):
@@ -58,6 +79,39 @@ def get_room(conn, room_id):
 
 def write_room(conn, room):
     execute(conn, "UPDATE rooms SET data=? WHERE id=?", (json.dumps(room), room["id"]))
+
+
+def indexed_venues(areas, now, category, accessible):
+    if not POSTGRES:
+        return []
+    with connect() as conn:
+        if not execute(conn,"SELECT to_regclass('discovered_venues')").fetchone()[0]:
+            return []
+        matches = {}
+        for (lat, lon), radius in areas:
+            rows = execute(conn, "SELECT id,data FROM discovered_venues WHERE fetched>? AND "
+                           "ST_DWithin(point,ST_SetSRID(ST_MakePoint(?,?),4326)::geography,?) "
+                           "ORDER BY point <-> ST_SetSRID(ST_MakePoint(?,?),4326)::geography LIMIT 60",
+                           (now-7*86400,lon,lat,radius,lon,lat))
+            for ident, raw in rows:
+                venue = json.loads(raw)
+                if venue["category"] in ((category,) if category else ("Café","Restaurant")) and (
+                        not accessible or venue.get("accessible") is True):
+                    matches[ident] = venue
+    return list(matches.values())
+
+
+def index_venues(conn, venues, now):
+    if not POSTGRES or not execute(conn,"SELECT to_regclass('discovered_venues')").fetchone()[0]:
+        return
+    public_keys = ("id","name","point","category","accessible","address","hours","website","phone")
+    rows = [(v["id"],v["point"][1],v["point"][0],json.dumps({key:v[key] for key in public_keys if key in v}),now)
+            for v in venues if v["id"].startswith("osm-") and not v.get("cachedVenue")]
+    if rows:
+        with conn.cursor() as cursor:
+            cursor.executemany("INSERT INTO discovered_venues VALUES (%s,ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography,%s,%s) "
+                               "ON CONFLICT(id) DO UPDATE SET point=excluded.point,data=excluded.data,fetched=excluded.fetched "
+                               "WHERE discovered_venues.fetched<excluded.fetched-1800", rows)
 
 
 if __name__ == "__main__":

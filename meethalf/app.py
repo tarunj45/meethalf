@@ -34,6 +34,7 @@ Name = Annotated[str, Field(strip_whitespace=True, min_length=1, max_length=80)]
 class Titled(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=60)
+    currency: Literal["INR", "USD", "EUR", "GBP"] = "INR"
 
 
 class Join(BaseModel):
@@ -47,6 +48,8 @@ class Participant(BaseModel):
     limit: int | None = Field(None, ge=1, le=360)
     ready: bool = True
     consent: bool = False
+    cost_per_km: float | None = Field(None, ge=0, le=100000)
+    budget: float | None = Field(None, ge=0, le=1000000)
 
     @field_validator("point")
     @classmethod
@@ -73,6 +76,10 @@ class Options(BaseModel):
     wheelchair: bool = False
 
 
+class RoomOptions(Options):
+    preset: Literal["balanced","fair","total","max","budget"] = "balanced"
+
+
 class DemoRun(Options):
     scenario: Literal["jaipur", "bengaluru", "delhi"] = "jaipur"
     modes: list[Mode] | None = Field(None, min_length=3, max_length=5)
@@ -84,7 +91,8 @@ class Venue(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     point: Point
     accessible: bool | None = None
-    category: Literal["Café", "Restaurant", "Park", "Library", "Market", "Arts centre", "Custom point"] = "Custom point"
+    category: Literal["Café", "Restaurant", "Park", "Library", "Market", "Arts centre", "Shopping mall",
+                      "Coworking space", "Entertainment", "Landmark", "Custom point"] = "Custom point"
 
 
 class Vote(BaseModel):
@@ -100,6 +108,7 @@ class Finalize(BaseModel):
     when: datetime
     duration: int = Field(60, ge=15, le=480)
     occurrences: int = Field(1, ge=1, le=12)
+    arrival_buffer: int = Field(5, ge=0, le=60)
 
 
 class RenameRoom(BaseModel):
@@ -111,6 +120,17 @@ class JourneyOrigin(BaseModel):
     mode: Mode = "drive"
 
 
+class ProfileSettings(BaseModel):
+    name: str = Field("", max_length=60)
+    mode: Mode = "drive"
+    locale: Literal["en", "hi"] = "en"
+
+
+class SavedPlace(JourneyOrigin):
+    label: Name
+    limit: int | None = Field(None, ge=1, le=360)
+
+
 def maintain():
     with storage.connect(write=True) as conn:
         storage.execute(conn, "DELETE FROM rooms WHERE expires<?", (auth.now()-86400,))
@@ -118,6 +138,10 @@ def maintain():
         storage.execute(conn, "DELETE FROM otp WHERE issued<?", (auth.now()-300,))
         storage.execute(conn, "DELETE FROM oauth_flow WHERE expires<=?", (auth.now(),))
         storage.execute(conn, "DELETE FROM socket_tickets WHERE expires<=?", (auth.now(),))
+        if storage.has_profile_schema(conn):
+            storage.execute(conn, "DELETE FROM room_presence WHERE seen<?", (auth.now()-120,))
+            storage.execute(conn, "DELETE FROM preferences WHERE identity LIKE 'guest-%' AND NOT EXISTS "
+                            "(SELECT 1 FROM sessions WHERE sessions.identity=preferences.identity)")
 
 
 async def maintenance_loop():
@@ -321,8 +345,20 @@ def member_windows(person):
 def private_itinerary(final, identity):
     if not final:
         return None
+    departure = final["departures"].get(identity)
+    next_when = next_departure = None
+    first = datetime.fromisoformat(final["when"])
+    if not final.get("cancelled"):
+        now = datetime.now(timezone.utc)
+        for i in range(final.get("occurrences",1)):
+            shift = timedelta(weeks=i)
+            if first+shift >= now:
+                next_when = (first+shift).isoformat()
+                if departure:
+                    next_departure = (datetime.fromisoformat(departure)+shift).isoformat()
+                break
     return {key: value for key, value in final.items() if key not in ("departures", "trips")} | {
-        "departure": final["departures"].get(identity),
+        "departure": departure, "nextWhen": next_when, "nextDeparture": next_departure,
         "travelMinutes": final.get("trips", {}).get(identity),
     }
 
@@ -333,7 +369,9 @@ def public_room(room, identity):
         participants.append({k: person[k] for k in ("id", "name", "mode", "ready")} |
                             {"color": demo.COLORS[i % len(demo.COLORS)], "hasOrigin": bool(person["point"]),
                              "point": person["point"] if person["id"] == identity else None,
-                             "limit": person["limit"] if person["id"] == identity else None})
+                             "limit": person["limit"] if person["id"] == identity else None,
+                             "costPerKm": person.get("costPerKm") if person["id"] == identity else None,
+                             "budget": person.get("budget") if person["id"] == identity else None})
     windows = []
     current = auth.now()
     for person in room["members"].values():
@@ -350,7 +388,11 @@ def public_room(room, identity):
                     "responses": len(windows),
                     "common": [[datetime.fromtimestamp(value, timezone.utc).isoformat() for value in match]
                                for match in matches]}
-    return {key: room[key] for key in ("id", "title", "expires", "version", "results", "votes", "manual", "closed")} | {
+    result = room["results"]
+    legacy = result and any(candidate["id"] == "center" for candidate in result["candidates"])
+    return {key: room[key] for key in ("id", "title", "expires", "version", "manual", "closed")} | {
+        "results": None if legacy else result, "votes": {} if legacy else room["votes"],
+        "currency": room.get("currency","INR"),
         "self": identity, "isHost": room["owner"] == identity, "participants": participants,
         "final": private_itinerary(room["final"], identity), "availability": availability}
 
@@ -360,6 +402,68 @@ def update(conn, room, invalidate=False):
     if invalidate:
         room["results"], room["votes"] = None, {}
     storage.write_room(conn, room)
+
+
+def profile_identity(conn, request):
+    principal = auth.identity(conn, request)
+    if not principal or principal[1] is not None:
+        raise HTTPException(401, "Open or join a meeting to save your preferences.")
+    return principal[0]
+
+
+def read_preferences(conn, identity):
+    defaults = {"name": "", "mode": "drive", "locale": "en", "places": []}
+    if not storage.has_profile_schema(conn):
+        return defaults
+    row = storage.execute(conn, "SELECT data FROM preferences WHERE identity=?", (identity,)).fetchone()
+    return defaults | json.loads(row[0]) if row else defaults
+
+
+def save_preferences(conn, identity, data):
+    storage.initialize_profile_schema(conn)
+    storage.execute(conn, "INSERT INTO preferences VALUES (?,?) ON CONFLICT(identity) "
+                    "DO UPDATE SET data=excluded.data", (identity,json.dumps(data)))
+
+
+@app.get(V1 + "/preferences")
+def preferences(request: Request):
+    with storage.connect() as conn:
+        identity = profile_identity(conn, request)
+        return read_preferences(conn, identity)
+
+
+@app.patch(V1 + "/preferences")
+def set_preferences(payload: ProfileSettings, request: Request):
+    changes = payload.model_dump()
+    changes["name"] = name(payload.name) if payload.name.strip() else ""
+    with storage.connect(write=True) as conn:
+        identity = profile_identity(conn, request)
+        settings = read_preferences(conn, identity) | changes
+        save_preferences(conn, identity, settings)
+    return settings
+
+
+@app.post(V1 + "/preferences/places")
+def save_place(payload: SavedPlace, request: Request):
+    with storage.connect(write=True) as conn:
+        identity = profile_identity(conn, request)
+        settings = read_preferences(conn, identity)
+        places = [place for place in settings["places"] if place["label"].casefold() != payload.label.casefold()]
+        if len(places) >= 12:
+            raise HTTPException(409, "Remove a saved place before adding another.")
+        settings["places"] = [*places, payload.model_dump() | {"id": uuid4().hex}]
+        save_preferences(conn, identity, settings)
+    return settings
+
+
+@app.delete(V1 + "/preferences/places/{place_id}")
+def delete_place(place_id: str, request: Request):
+    with storage.connect(write=True) as conn:
+        identity = profile_identity(conn, request)
+        settings = read_preferences(conn, identity)
+        settings["places"] = [place for place in settings["places"] if place["id"] != place_id]
+        save_preferences(conn, identity, settings)
+    return settings
 
 
 @app.get(V1 + "/rooms")
@@ -386,6 +490,7 @@ def create_room(payload: Titled, request: Request, response: Response):
         session = auth.identity(conn, request)
         identity = session[0] if session else "guest-" + uuid4().hex
         room = {"id": room_id, "title": name(payload.title), "owner": identity, "expires": auth.now()+86400,
+                "currency": payload.currency,
                 "version": 1, "members": {identity: member(identity, name(payload.name))},
                 "manual": [], "results": None, "votes": {}, "final": None, "closed": False}
         storage.execute(conn, "INSERT INTO rooms VALUES (?,?,?,?)",
@@ -427,6 +532,20 @@ def read_room(room_id: str, request: Request):
         return public_room(room, identity)
 
 
+@app.post(V1 + "/rooms/{room_id}/presence")
+def presence(room_id: str, request: Request):
+    with storage.connect(write=True) as conn:
+        room, identity = authorized(conn, room_id, request)
+        storage.initialize_profile_schema(conn)
+        current = auth.now()
+        storage.execute(conn, "INSERT INTO room_presence VALUES (?,?,?) ON CONFLICT(room_id,identity) "
+                        "DO UPDATE SET seen=excluded.seen WHERE room_presence.seen<=?",
+                        (room_id, identity,current,current-15))
+        online = storage.execute(conn, "SELECT identity FROM room_presence WHERE room_id=? AND seen>?",
+                                 (room_id,current-65))
+        return {"online": [row[0] for row in online if row[0] in room["members"]]}
+
+
 @app.post(V1 + "/rooms/{room_id}/invite")
 def new_invite(room_id: str, request: Request):
     token = secrets.token_urlsafe(32)
@@ -465,15 +584,19 @@ def qr_code(room_id: str, payload: InviteQr, request: Request):
 def set_origin(room_id: str, payload: Participant, request: Request):
     if payload.point and not payload.consent:
         raise HTTPException(422, "Confirm consent before submitting your origin.")
+    if payload.budget is not None and payload.cost_per_km is None:
+        raise HTTPException(422, "Enter your cost per kilometre before setting a budget.")
     with storage.connect(write=True) as conn:
         room, identity = authorized(conn, room_id, request)
         if not payload.point and (room["final"] or room["closed"]):
-            room["members"][identity].update(point=None, limit=None, ready=False)
+            room["members"][identity].update(point=None, limit=None, ready=False, costPerKm=None, budget=None)
             update(conn, room)
         else:
             require_open(room)
             room["members"][identity].update(point=payload.point, mode=payload.mode,
-                                            limit=payload.limit, ready=bool(payload.point and payload.ready))
+                                            limit=payload.limit, ready=bool(payload.point and payload.ready),
+                                            costPerKm=payload.cost_per_km if payload.point else None,
+                                            budget=payload.budget if payload.point else None)
             update(conn, room, invalidate=True)
     return public_room(room, identity)
 
@@ -517,7 +640,7 @@ def set_availability(room_id: str, payload: Availability, request: Request):
 
 
 @app.post(V1 + "/rooms/{room_id}/recommendations")
-def recommendations(room_id: str, options: Options, request: Request):
+def recommendations(room_id: str, options: RoomOptions, request: Request):
     with storage.connect() as conn:
         room, identity = authorized(conn, room_id, request)
         require_host(room, identity)
@@ -525,8 +648,11 @@ def recommendations(room_id: str, options: Options, request: Request):
         participants = list(room["members"].values())
         if len(participants) < 2 or not all(p["ready"] for p in participants):
             raise HTTPException(409, "At least two participants must submit a starting point and be ready.")
+        if options.preset == "budget" and any(p.get("costPerKm") is None for p in participants):
+            raise HTTPException(422, "Each participant needs to enter a transport cost per kilometre for budget ranking.")
         version = room["version"]
     auth.allow("rank:" + room_id, 12, 60)
+    auth.allow("rank:global", 12, 60)
     discover_venues = bool(providers.OVERPASS)
     if discover_venues:
         try:
@@ -536,7 +662,8 @@ def recommendations(room_id: str, options: Options, request: Request):
                 raise
             discover_venues = False
     venues, matrix, source = providers.recommend_inputs(
-        participants, room["manual"], options.category, options.wheelchair, discover_venues)
+        participants, room["manual"], options.category, options.wheelchair, discover_venues,
+        lambda areas: storage.indexed_venues(areas, auth.now(), options.category, options.wheelchair))
     try:
         choices, rejected = rank(participants, venues, matrix, options.preset, options.weights,
                                  options.category, options.wheelchair)
@@ -546,14 +673,17 @@ def recommendations(room_id: str, options: Options, request: Request):
         room, identity = authorized(conn, room_id, request)
         if room["version"] != version:
             raise HTTPException(409, "The meeting changed while ranking. Run the comparison again.")
-        room["results"] = {"candidates": choices, "rejected": rejected, "source": source, "preset": options.preset}
+        storage.index_venues(conn, venues, auth.now())
+        room["results"] = {"candidates": choices, "rejected": rejected, "source": source, "preset": options.preset,
+                           "category": options.category, "wheelchair": options.wheelchair,
+                           "candidateCount": len(venues)}
         room["votes"] = {}
         update(conn, room)
     return public_room(room, identity)
 
 
 def candidates(room):
-    return {c["id"]: c for c in (room["results"] or {}).get("candidates", [])}
+    return {c["id"]: c for c in (room["results"] or {}).get("candidates", []) if c["id"] != "center"}
 
 
 @app.get(V1 + "/rooms/{room_id}/journey/{candidate_id}")
@@ -639,11 +769,12 @@ def finalize(room_id: str, payload: Finalize, request: Request):
         room["final"] = {k: chosen[k] for k in ("id", "name", "point", "category")} | {
             "when": payload.when.astimezone(timezone.utc).isoformat(), "source": room["results"]["source"],
             "duration": payload.duration, "occurrences": payload.occurrences,
+            "arrivalBuffer": payload.arrival_buffer,
             "trips": dict(zip(room["members"], chosen["trips"], strict=True)),
-            "departures": {person_id: (payload.when-timedelta(minutes=trip+5)).astimezone(timezone.utc).isoformat()
+            "departures": {person_id: (payload.when-timedelta(minutes=trip+payload.arrival_buffer)).astimezone(timezone.utc).isoformat()
                            for person_id, trip in zip(room["members"], chosen["trips"], strict=True)}}
         for person in room["members"].values():
-            person.update(point=None, limit=None, availability=None)
+            person.update(point=None, limit=None, availability=None, costPerKm=None, budget=None)
         room["expires"] = max(room["expires"], int(last_start.timestamp()) + 86400)
         storage.execute(conn, "UPDATE rooms SET expires=? WHERE id=?", (room["expires"], room_id))
         update(conn, room)
@@ -663,9 +794,24 @@ def close(room_id: str, request: Request):
             room["expires"] = min(room["expires"], auth.now() + 86400)
             storage.execute(conn, "UPDATE rooms SET expires=? WHERE id=?", (room["expires"], room_id))
         for person in room["members"].values():
-            person.update(point=None, limit=None, ready=False, availability=None)
+            person.update(point=None, limit=None, ready=False, availability=None, costPerKm=None, budget=None)
         update(conn, room, invalidate=True)
     return public_room(room, identity)
+
+
+@app.post(V1 + "/rooms/{room_id}/reopen")
+def reopen(room_id: str, request: Request):
+    with storage.connect(write=True) as conn:
+        room, identity = authorized(conn, room_id, request)
+        require_host(room, identity)
+        if not room["closed"] or room["final"]:
+            raise HTTPException(409, "Only a closed, unfinalized meeting can be reopened.")
+        room.update(closed=False, expires=auth.now()+86400)
+        token = secrets.token_urlsafe(32)
+        storage.execute(conn, "UPDATE rooms SET expires=?,invite_hash=? WHERE id=?",
+                        (room["expires"], auth.digest(token), room_id))
+        update(conn, room, invalidate=True)
+    return public_room(room, identity) | {"invite": token}
 
 
 @app.patch(V1 + "/rooms/{room_id}")
