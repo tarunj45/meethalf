@@ -29,8 +29,10 @@ export async function createStreetMap(container, status, handlers) {
   map.addControl(new ScaleControl({unit:'metric'}),'bottom-left');
   const markers = [];
   let pending, selection, pickMarker, lastFit, dark = prefersDark();
+  let route, rings, styleReady=false;
   let changed = () => {};
   map.on('load', () => { status('Street map ready.'); changed(); });
+  map.on('style.load',()=>{styleReady=true; renderJourney();});
   map.on('error', () => status('The map provider could not load part of the map. You can still enter coordinates.'));
   map.on('click', event => {
     if (!pending) return;
@@ -82,6 +84,31 @@ export async function createStreetMap(container, status, handlers) {
     }
   }
 
+  function renderJourney() {
+    if (!styleReady) return;
+    const routeFeatures=route ? [{type:'Feature', geometry:route, properties:{}}] : [];
+    const features=[...(rings?.features || [])].sort((a,b)=>b.properties.minutes-a.properties.minutes);
+    for (const [name,data] of [['time-rings',features],['private-route',routeFeatures]]) {
+      const collection={type:'FeatureCollection',features:data};
+      const source=map.getSource(name);
+      if (source) source.setData(collection);
+      else map.addSource(name,{type:'geojson',data:collection});
+    }
+    if (!map.getLayer('time-rings')) {
+      map.addLayer({id:'time-rings',source:'time-rings',type:'fill',paint:{
+        'fill-color':['match',['get','minutes'],10,'#2d8a56',20,'#287acc','#7663c2'],
+        'fill-opacity':0.23,'fill-outline-color':'#5366bb'}});
+      map.addLayer({id:'private-route',source:'private-route',type:'line',paint:{
+        'line-color':'#076ed3','line-width':5}});
+    }
+  }
+
+  function fitJourney(features) {
+    const bounds=new LngLatBounds();
+    for (const point of features) bounds.extend(point);
+    if (!bounds.isEmpty()) map.fitBounds(bounds,{padding:60,maxZoom:15,duration:350});
+  }
+
   return {
     update,
     loaded: callback => { changed=callback; if (map.loaded()) changed(); },
@@ -90,8 +117,15 @@ export async function createStreetMap(container, status, handlers) {
       map.getCanvas().style.cursor='crosshair';
       status(target==='origin'?'Click the map to place your starting point.':'Click the map to place the venue.');
     },
-    syncTheme: () => { if(prefersDark()!==dark){dark=prefersDark();map.setStyle(style());} },
+    syncTheme: () => { if(prefersDark()!==dark){dark=prefersDark();styleReady=false;map.setStyle(style(),{diff:false});} },
     center: point => map.easeTo({center:toLngLat(point),zoom:13,duration:350}),
+    setRoute: geometry=>{route=geometry; renderJourney(); if (geometry) fitJourney(geometry.coordinates);},
+    setRings: collection=>{
+      rings=collection;
+      renderJourney();
+      if (collection) fitJourney(collection.features.flatMap(feature=>
+        feature.geometry.coordinates.flat(feature.geometry.type==='Polygon' ? 1 : 2)));
+    },
     resize: ()=>map.resize(),
     close: () => map.remove()
   };

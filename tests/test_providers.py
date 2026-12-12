@@ -35,3 +35,22 @@ class OpenrouteServiceTests(unittest.TestCase):
             self.assertEqual(providers.geocode("Test & venue"), [{"name":"Test venue, Jaipur","point":[26.91,75.79]}])
         self.assertIn("/pelias/v1/search?text=Test+%26+venue",fetch.call_args.args[0])
         self.assertEqual(fetch.call_args.kwargs["authorization"],"test-key")
+
+    def test_returns_named_venues_instead_of_a_geographic_midpoint(self):
+        people = [{"point": (26.91,75.79), "mode": "walk"}, {"point": (26.90,75.80), "mode": "cycle"}]
+        venues = [{"name":"Coffee house","point":(26.91,75.80),"category":"Café","accessible":True,"id":"cafe"}]
+        with patch.object(providers,"discover",return_value=venues), patch.object(providers,"ORS_KEY",""), patch.object(providers,"VALHALLA",""):
+            options, matrix, _ = providers.recommend_inputs(people, [], "Café", True)
+            self.assertEqual(options, venues)
+            self.assertEqual([len(row) for row in matrix], [1, 1])
+        with self.assertRaisesRegex(providers.ProviderError, "No meeting venues"):
+            providers.recommend_inputs(people, [], discover_venues=False)
+
+    def test_route_uses_geojson_and_converts_provider_units(self):
+        geometry = {"type":"LineString","coordinates":[[75,26],[76,27]]}
+        reply = {"features":[{"geometry":geometry,"properties":{"summary":{"distance":1500,"duration":540}}}]}
+        with patch.object(providers,"ORS_KEY","test-key"), patch.object(providers,"fetch",return_value=reply) as fetch:
+            route = providers.route([26,75],[27,76],"walk")
+        self.assertEqual(route["geometry"], geometry)
+        self.assertEqual((route["minutes"],route["kilometers"]), (9,1.5))
+        self.assertEqual(json.loads(fetch.call_args.args[1])["coordinates"], [[75,26],[76,27]])

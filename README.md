@@ -36,7 +36,7 @@ For PostgreSQL/PostGIS and local email, run `docker compose up --build`. Use [lo
 
 FastAPI serves the web client, API, and WebSockets on one origin, including the single-project Vercel setup. SQLite and PostgreSQL share the room transaction contract. Each member refetches their own projection when the room version changes. See [Vercel deployment](DEPLOYMENT.md), [architecture](ARCHITECTURE.md), [schema](DATABASE_SCHEMA.md), [algorithms](ALGORITHMS.md), and [API contracts](API_CONTRACTS.md).
 
-Guest collaboration works without a key. Configure HeiGIT openrouteservice for road travel times and address search, or Valhalla for routing. Overpass can provide venue discovery. Unconfigured rooms label straight-line travel estimates. The demo labels synthetic values. See [credential setup](CREDENTIALS_SETUP.md) and [deployment](DEPLOYMENT.md). OpenStreetMap-backed providers use [OpenStreetMap data and attribution](https://www.openstreetmap.org/copyright).
+Guest collaboration works without a key. Vercel rooms search for named cafés and restaurants through OpenStreetMap Overpass by default. Use the category and accessibility filters or pin a venue yourself. Ranking weighs travel time for the whole group. Set up Google Maps for the interactive map and personal directions, or use the OpenStreetMap view with HeiGIT openrouteservice for route lines, time rings, and address search. Valhalla can also supply road times for group ranking. Rooms label straight-line estimates where applicable. See [credential setup](CREDENTIALS_SETUP.md) and [deployment](DEPLOYMENT.md). OpenStreetMap-backed providers use [OpenStreetMap data and attribution](https://www.openstreetmap.org/copyright).
 
 ## Verify
 

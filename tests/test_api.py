@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from meethalf import auth, storage
+from meethalf import auth, providers, storage
 from fastapi import HTTPException
 
 from meethalf.app import app, redeem_socket_ticket
@@ -81,21 +81,35 @@ class ApiTests(unittest.TestCase):
         status,result=self.host.call("POST",url+"/recommendations",{"preset":"balanced"})
         self.assertEqual(status,200)
         candidate=result["results"]["candidates"][0]["id"]
+        self.assertEqual(self.guest.call("GET",url+"/journey/"+candidate)[1]["source"],"Straight-line estimate")
+        self.assertEqual(Client().call("GET",url+"/journey/"+candidate)[0],404)
         self.assertEqual(self.guest.call("POST",url+"/votes",{"candidate":"missing"})[0],422)
         self.assertEqual(self.guest.call("POST",url+"/votes",{"candidate":candidate})[0],200)
         self.assertEqual(self.guest.call("POST",url+"/votes",{"candidate":candidate})[0],200)
         self.assertEqual(len(self.host.call("GET",url)[1]["votes"]),1)
         when=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()
         self.assertEqual(self.guest.call("POST",url+"/finalize",{"when":when})[0],403)
-        code,result=self.host.call("POST",url+"/finalize",{"when":when})
+        code,result=self.host.call("POST",url+"/finalize",{"when":when,"duration":45,"occurrences":3})
         self.assertEqual(code,200)
         self.assertNotIn("departures",result["final"])
         self.assertTrue(result["final"]["departure"])
-        self.assertEqual(result["expires"], int(datetime.fromisoformat(when).timestamp()) + 86400)
+        self.assertEqual(result["expires"], int(datetime.fromisoformat(when).timestamp()) + 15*86400)
         self.assertFalse(any(p["hasOrigin"] for p in result["participants"]))
         code, calendar=self.guest.call("GET",url+"/calendar")
         self.assertEqual(code,200)
         self.assertIn(b'BEGIN:VEVENT',calendar)
+        self.assertIn(b'RRULE:FREQ=WEEKLY;COUNT=3',calendar)
+        listed = self.guest.call("GET","/api/v1/rooms")[1][0]["final"]
+        self.assertNotIn("departures",listed)
+        self.assertNotIn("trips",listed)
+        self.assertEqual(listed["departure"], self.guest.call("GET",url+"/itinerary")[1]["departure"])
+        with patch.object(providers,"WEATHER_URL","https://example.org"), patch.object(
+                providers,"venue_forecast",return_value={"temperatureC":20}) as weather:
+            self.assertEqual(self.guest.call("GET",url+"/forecast")[1]["forecast"], {"temperatureC":20})
+            weather.assert_called_once()
+        self.assertEqual(self.host.call("POST",url+"/close",{})[0],200)
+        self.assertIn(b'STATUS:CANCELLED', self.guest.call("GET",url+"/calendar")[1])
+        self.assertIsNone(self.guest.call("GET",url+"/itinerary")[1]["departure"])
         self.assertNotIn(b'26.9005',calendar)
         self.assertNotIn(room["invite"].encode(),calendar)
         self.assertEqual(self.guest.call("POST","/api/v1/auth/logout",{})[0],200)
@@ -123,9 +137,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.host.call("PATCH",endpoint,{"start":times[0],"end":times[2]})[0],200)
         status,result=self.guest.call("PATCH",endpoint,{"start":times[1],"end":times[3]})
         self.assertEqual(status,200)
-        self.assertEqual(result["availability"], {"self":[times[1],times[3]],"responses":2,"common":[[times[1],times[2]]]})
+        self.assertEqual(result["availability"], {"self":[times[1],times[3]],"windows":[[times[1],times[3]]],
+                                                   "responses":2,"common":[[times[1],times[2]]]})
         self.assertNotIn("availability",result["participants"][0])
         self.assertEqual(self.guest.call("PATCH",endpoint,{})[1]["availability"]["common"],[])
+        times.extend((tomorrow+timedelta(hours=i)).isoformat() for i in range(4, 8))
+        self.host.call("PATCH",endpoint,{"windows":[[times[5],times[7]],[times[0],times[2]]]})
+        status,result = self.guest.call("PATCH",endpoint,{"windows":[
+            [times[1],times[2]],[times[2],times[3]],[times[4],times[6]]]})
+        self.assertEqual(status,200)
+        self.assertEqual(result["availability"]["windows"], [[times[1],times[3]],[times[4],times[6]]])
+        self.assertEqual(result["availability"]["common"], [[times[1],times[2]],[times[5],times[6]]])
+
+    def test_host_can_rename_and_remove_members(self):
+        room,url = self.create()
+        _, joined = self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})
+        self.assertEqual(self.guest.call("PATCH",url,{"title":"Brunch"})[0],403)
+        self.assertEqual(self.host.call("PATCH",url,{"title":"Brunch"})[1]["title"],"Brunch")
+        self.assertEqual(self.host.call("DELETE",url+"/participants/"+joined["self"],{})[0],200)
+        self.assertEqual(self.guest.call("GET",url)[0],404)
+        self.assertEqual(self.guest.call("POST","/api/v1/rooms/join",{"name":"Guest","token":room["invite"]})[0],403)
 
     def test_otp_attempts_replay_and_guest_upgrade(self):
         room,url=self.create()

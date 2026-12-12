@@ -99,6 +99,9 @@ def upgrade_guest(conn, request, account_id):
         if room["final"] and guest_id in room["final"]["departures"]:
             departures = room["final"]["departures"]
             departures.setdefault(account_id, departures.pop(guest_id))
+            trips = room["final"].get("trips", {})
+            if guest_id in trips:
+                trips.setdefault(account_id, trips.pop(guest_id))
         room["version"] += 1
         write_room(conn, room)
     execute(conn, "DELETE FROM sessions WHERE identity=?", (guest_id,))
@@ -260,6 +263,7 @@ def delete_account(request: Request, response: Response):
                 room["results"], room["votes"] = None, {}
                 if room["final"]:
                     room["final"]["departures"].pop(user_id, None)
+                    room["final"].get("trips", {}).pop(user_id, None)
                 room["version"] += 1
                 write_room(conn, room)
         execute(conn, "DELETE FROM otp WHERE email=?", (entry[0],))

@@ -59,6 +59,7 @@ class Participant(BaseModel):
 class Availability(BaseModel):
     start: datetime | None = None
     end: datetime | None = None
+    windows: list[tuple[datetime, datetime]] | None = Field(None, max_length=8)
 
 
 class AddressSearch(BaseModel):
@@ -82,6 +83,8 @@ class DemoRun(Options):
 class Venue(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     point: Point
+    accessible: bool | None = None
+    category: Literal["Café", "Restaurant", "Park", "Library", "Market", "Arts centre", "Custom point"] = "Custom point"
 
 
 class Vote(BaseModel):
@@ -95,6 +98,17 @@ class InviteQr(BaseModel):
 class Finalize(BaseModel):
     candidate: str | None = Field(None, max_length=120)
     when: datetime
+    duration: int = Field(60, ge=15, le=480)
+    occurrences: int = Field(1, ge=1, le=12)
+
+
+class RenameRoom(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+
+
+class JourneyOrigin(BaseModel):
+    point: Point
+    mode: Mode = "drive"
 
 
 def maintain():
@@ -172,16 +186,21 @@ async def policy(request, call_next):
         # Starlette uses this cache to replay the checked body to the endpoint.
         request._body = bytes(body)
     response = await call_next(request)
-    response.headers["Referrer-Policy"] = "no-referrer"
+    google_map = bool(providers.GOOGLE_MAPS_KEY and request.url.path.startswith("/meetings"))
+    response.headers["Referrer-Policy"] = "strict-origin" if google_map else "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Permissions-Policy"] = "geolocation=(self), microphone=(), camera=()"
     if not request.url.path.startswith("/api/docs"):
+        google_assets = (" https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com"
+                         " https://*.gstatic.com https://*.google.com") if google_map else ""
+        google_fonts = " https://fonts.gstatic.com" if google_map else ""
+        google_css = " https://fonts.googleapis.com" if google_map else ""
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://tiles.openfreemap.org; "
-            "connect-src 'self' https://tiles.openfreemap.org; worker-src 'self' blob:; frame-ancestors 'none'; "
-            "base-uri 'self'; form-action 'self'; object-src 'none'"
+            f"default-src 'self'; script-src 'self'{google_assets}; style-src 'self' 'unsafe-inline'{google_css}; "
+            f"font-src 'self'{google_fonts}; img-src 'self' data: blob: https://tiles.openfreemap.org{google_assets}; "
+            f"connect-src 'self' https://tiles.openfreemap.org{google_assets}; worker-src 'self' blob:; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
         )
     if is_api or request.url.path.startswith("/meetings"):
         response.headers["Cache-Control"] = "no-store"
@@ -234,7 +253,9 @@ def provider_status():
     return {"routing": providers.routing_status(),
             "venues": "Overpass configured" if providers.OVERPASS else "Manual venue points",
             "geocoding": bool(providers.GEOCODER or providers.ORS_KEY), "email": bool(os.getenv("SMTP_HOST")),
-            "google": bool(auth.GOOGLE_ID and auth.GOOGLE_SECRET)}
+            "google": bool(auth.GOOGLE_ID and auth.GOOGLE_SECRET),
+            "roadGeometry": bool(providers.ORS_KEY), "weather": bool(providers.WEATHER_URL),
+            "googleMapsKey": providers.GOOGLE_MAPS_KEY or None}
 
 
 @app.post(V1 + "/geocoding/search")
@@ -244,6 +265,16 @@ def geocoding(payload: AddressSearch, query: str = ""):
         raise HTTPException(422, "Enter an address between 3 and 180 characters.")
     auth.allow("geocoder-global", 1, 1)
     return providers.geocode(address)
+
+
+@app.post(V1 + "/geocoding/reverse")
+def reverse_geocoding(payload: Point, request: Request):
+    with storage.connect() as conn:
+        principal = auth.identity(conn, request)
+    if not principal:
+        raise HTTPException(401, "Open a meeting before looking up an address.")
+    auth.allow("geocoder-global", 1, 1)
+    return {"name": providers.reverse_geocode(payload)}
 
 
 def name(value):
@@ -282,6 +313,20 @@ def require_open(room):
         raise HTTPException(409, "The meeting is closed for changes.")
 
 
+def member_windows(person):
+    saved = person.get("availability") or []
+    return [saved] if saved and isinstance(saved[0], str) else saved
+
+
+def private_itinerary(final, identity):
+    if not final:
+        return None
+    return {key: value for key, value in final.items() if key not in ("departures", "trips")} | {
+        "departure": final["departures"].get(identity),
+        "travelMinutes": final.get("trips", {}).get(identity),
+    }
+
+
 def public_room(room, identity):
     participants = []
     for i, person in enumerate(room["members"].values()):
@@ -289,25 +334,25 @@ def public_room(room, identity):
                             {"color": demo.COLORS[i % len(demo.COLORS)], "hasOrigin": bool(person["point"]),
                              "point": person["point"] if person["id"] == identity else None,
                              "limit": person["limit"] if person["id"] == identity else None})
-    final = room["final"]
-    if final:
-        final = {key: value for key, value in final.items() if key != "departures"} | {
-            "departure": final["departures"].get(identity)}
     windows = []
     current = auth.now()
     for person in room["members"].values():
-        if window := person.get("availability"):
-            start, end = (int(datetime.fromisoformat(value).timestamp()) for value in window)
+        upcoming = []
+        for window in member_windows(person):
+            start, end = (datetime.fromisoformat(value).timestamp() for value in window)
             if end > current + 300:
-                windows.append([(max(start, current + 300), end)])
+                upcoming.append((max(start, current + 300), end))
+        if upcoming:
+            windows.append(upcoming)
     matches = intersect_availability(windows) if len(windows) >= 2 else []
-    availability = {"self": room["members"][identity].get("availability"),
+    own_windows = member_windows(room["members"][identity])
+    availability = {"self": own_windows[0] if own_windows else None, "windows": own_windows,
                     "responses": len(windows),
                     "common": [[datetime.fromtimestamp(value, timezone.utc).isoformat() for value in match]
                                for match in matches]}
     return {key: room[key] for key in ("id", "title", "expires", "version", "results", "votes", "manual", "closed")} | {
         "self": identity, "isHost": room["owner"] == identity, "participants": participants,
-        "final": final, "availability": availability}
+        "final": private_itinerary(room["final"], identity), "availability": availability}
 
 
 def update(conn, room, invalidate=False):
@@ -328,7 +373,8 @@ def rooms(request: Request):
         for (raw,) in rows:
             room = json.loads(raw)
             if principal[1] in (None, room["id"]) and principal[0] in room["members"]:
-                result.append({key: room[key] for key in ("id", "title", "expires", "final")})
+                result.append({key: room[key] for key in ("id", "title", "expires", "closed")} |
+                              {"final": private_itinerary(room["final"], principal[0])})
         return result
 
 
@@ -362,6 +408,8 @@ def join_room(payload: Join, request: Request, response: Response):
         if previous and previous[1] in (None, room["id"]) and previous[0] in room["members"]:
             return public_room(room, previous[0])
         require_open(room)
+        if previous and previous[0] in room.get("removed", ()):
+            raise HTTPException(403, "The host removed you from this meeting.")
         if len(room["members"]) >= MAX_PEOPLE:
             raise HTTPException(409, "This meeting has reached its 16-participant limit.")
         identity = previous[0] if previous else "guest-" + uuid4().hex
@@ -439,7 +487,7 @@ def add_venue(room_id: str, payload: Venue, request: Request):
         if len(room["manual"]) >= 10:
             raise HTTPException(409, "Up to ten manual venues can be added.")
         room["manual"].append({"id": uuid4().hex, "name": name(payload.name), "point": payload.point,
-                               "category": "Custom point", "accessible": None})
+                               "category": payload.category, "accessible": payload.accessible})
         update(conn, room, invalidate=True)
     return public_room(room, identity)
 
@@ -447,18 +495,23 @@ def add_venue(room_id: str, payload: Venue, request: Request):
 @app.patch(V1 + "/rooms/{room_id}/availability/me")
 def set_availability(room_id: str, payload: Availability, request: Request):
     start, end = payload.start, payload.end
-    if start is None and end is None:
-        available = None
-    else:
-        now = datetime.now(timezone.utc)
+    if payload.windows is not None and (start is not None or end is not None):
+        raise HTTPException(422, "Send one set of availability windows.")
+    submitted = payload.windows if payload.windows is not None else (
+        [] if start is None and end is None else [(start, end)])
+    now = datetime.now(timezone.utc)
+    available = []
+    for start, end in submitted:
         if (start is None or end is None or start.utcoffset() is None or end.utcoffset() is None
                 or not start < end or not now < end <= now + timedelta(days=90)):
             raise HTTPException(422, "Enter an availability window that ends in the next 90 days.")
-        available = [value.astimezone(timezone.utc).isoformat() for value in (start, end)]
+        available.append((start.astimezone(timezone.utc), end.astimezone(timezone.utc)))
+    normalized = [[value.isoformat() for value in window]
+                  for window in intersect_availability([available])]
     with storage.connect(write=True) as conn:
         room, identity = authorized(conn, room_id, request)
         require_open(room)
-        room["members"][identity]["availability"] = available
+        room["members"][identity]["availability"] = normalized
         update(conn, room)
     return public_room(room, identity)
 
@@ -474,11 +527,16 @@ def recommendations(room_id: str, options: Options, request: Request):
             raise HTTPException(409, "At least two participants must submit a starting point and be ready.")
         version = room["version"]
     auth.allow("rank:" + room_id, 12, 60)
-    venues, matrix, source = providers.recommend_inputs(participants, room["manual"])
-    # A fallback midpoint can be derived from private origins. Round it before sharing.
-    for candidate in venues:
-        if candidate["id"] == "center":
-            candidate["point"] = [round(v, 3) for v in candidate["point"]]
+    discover_venues = bool(providers.OVERPASS)
+    if discover_venues:
+        try:
+            auth.allow("venue-discovery:global", 100, 86400)
+        except HTTPException as exc:
+            if exc.status_code != 429:
+                raise
+            discover_venues = False
+    venues, matrix, source = providers.recommend_inputs(
+        participants, room["manual"], options.category, options.wheelchair, discover_venues)
     try:
         choices, rejected = rank(participants, venues, matrix, options.preset, options.weights,
                                  options.category, options.wheelchair)
@@ -498,6 +556,54 @@ def candidates(room):
     return {c["id"]: c for c in (room["results"] or {}).get("candidates", [])}
 
 
+@app.get(V1 + "/rooms/{room_id}/journey/{candidate_id}")
+def preview_journey(room_id: str, candidate_id: str, request: Request, rings: bool = False):
+    with storage.connect() as conn:
+        room, identity = authorized(conn, room_id, request)
+        require_open(room)
+        person = room["members"][identity]
+        venue = candidates(room).get(candidate_id)
+    if not venue or not person["point"]:
+        raise HTTPException(409, "Save your starting point and select a recommended venue.")
+    auth.allow("journey:" + identity, 12, 60)
+    auth.allow("journey:global", 30, 60)
+    if rings:
+        return providers.time_rings(venue["point"], person["mode"])
+    return providers.route(person["point"], venue["point"], person["mode"])
+
+
+@app.post(V1 + "/rooms/{room_id}/journey")
+def finalized_journey(room_id: str, payload: JourneyOrigin, request: Request):
+    with storage.connect() as conn:
+        room, identity = authorized(conn, room_id, request)
+        final = room["final"]
+    if not final or final.get("cancelled"):
+        raise HTTPException(409, "The meeting needs an active finalized venue.")
+    auth.allow("journey:" + identity, 12, 60)
+    auth.allow("journey:global", 30, 60)
+    return providers.route(payload.point, final["point"], payload.mode)
+
+
+@app.get(V1 + "/rooms/{room_id}/forecast")
+def forecast(room_id: str, request: Request):
+    with storage.connect() as conn:
+        room, identity = authorized(conn, room_id, request)
+        final = room["final"]
+    if not final or final.get("cancelled"):
+        raise HTTPException(409, "The meeting needs an active finalized venue.")
+    if not providers.WEATHER_URL:
+        raise HTTPException(503, "Weather forecasts are not configured.")
+    first = datetime.fromisoformat(final["when"])
+    now = datetime.now(timezone.utc)
+    when = next((first + timedelta(weeks=index) for index in range(final.get("occurrences", 1))
+                 if first + timedelta(weeks=index) >= now), None)
+    if when is None or when - now >= timedelta(days=15):
+        return {"forecast": None}
+    auth.allow("weather:" + identity, 6, 60)
+    auth.allow("weather:global", 30, 60)
+    return {"forecast": providers.venue_forecast(final["point"], when), "when": when.isoformat()}
+
+
 @app.post(V1 + "/rooms/{room_id}/votes")
 def vote(room_id: str, vote_: Vote, request: Request):
     with storage.connect(write=True) as conn:
@@ -512,7 +618,8 @@ def vote(room_id: str, vote_: Vote, request: Request):
 
 @app.post(V1 + "/rooms/{room_id}/finalize")
 def finalize(room_id: str, payload: Finalize, request: Request):
-    if payload.when.utcoffset() is None or not (datetime.now(timezone.utc) < payload.when < datetime.now(timezone.utc)+timedelta(days=90)):
+    now = datetime.now(timezone.utc)
+    if payload.when.utcoffset() is None or not (now < payload.when < now + timedelta(days=90)):
         raise HTTPException(422, "Choose a future date and time within 90 days, with a time zone.")
     with storage.connect(write=True) as conn:
         room, identity = authorized(conn, room_id, request)
@@ -526,13 +633,18 @@ def finalize(room_id: str, payload: Finalize, request: Request):
         if winner not in options:
             raise HTTPException(422, "Pick a venue from this recommendation run.")
         chosen = options[winner]
+        last_start = payload.when + timedelta(weeks=payload.occurrences-1)
+        if last_start >= now + timedelta(days=90):
+            raise HTTPException(422, "The last meeting must start within 90 days.")
         room["final"] = {k: chosen[k] for k in ("id", "name", "point", "category")} | {
             "when": payload.when.astimezone(timezone.utc).isoformat(), "source": room["results"]["source"],
+            "duration": payload.duration, "occurrences": payload.occurrences,
+            "trips": dict(zip(room["members"], chosen["trips"], strict=True)),
             "departures": {person_id: (payload.when-timedelta(minutes=trip+5)).astimezone(timezone.utc).isoformat()
                            for person_id, trip in zip(room["members"], chosen["trips"], strict=True)}}
         for person in room["members"].values():
             person.update(point=None, limit=None, availability=None)
-        room["expires"] = max(room["expires"], int(payload.when.timestamp()) + 86400)
+        room["expires"] = max(room["expires"], int(last_start.timestamp()) + 86400)
         storage.execute(conn, "UPDATE rooms SET expires=? WHERE id=?", (room["expires"], room_id))
         update(conn, room)
     return public_room(room, identity)
@@ -544,10 +656,49 @@ def close(room_id: str, request: Request):
         room, identity = authorized(conn, room_id, request)
         require_host(room, identity)
         room["closed"] = True
+        if room["final"]:
+            room["final"]["cancelled"] = True
+            room["final"]["departures"] = {}
+            room["final"].pop("trips", None)
+            room["expires"] = min(room["expires"], auth.now() + 86400)
+            storage.execute(conn, "UPDATE rooms SET expires=? WHERE id=?", (room["expires"], room_id))
         for person in room["members"].values():
             person.update(point=None, limit=None, ready=False, availability=None)
+        update(conn, room, invalidate=True)
+    return public_room(room, identity)
+
+
+@app.patch(V1 + "/rooms/{room_id}")
+def rename_room(room_id: str, payload: RenameRoom, request: Request):
+    with storage.connect(write=True) as conn:
+        room, identity = authorized(conn, room_id, request)
+        require_host(room, identity)
+        require_open(room)
+        room["title"] = name(payload.title)
         update(conn, room)
     return public_room(room, identity)
+
+
+@app.delete(V1 + "/rooms/{room_id}/participants/{participant_id}")
+def remove_participant(room_id: str, participant_id: str, request: Request):
+    with storage.connect(write=True) as conn:
+        room, identity = authorized(conn, room_id, request)
+        target = identity if participant_id == "me" else participant_id
+        if target != identity:
+            require_host(room, identity)
+            require_open(room)
+        if target == room["owner"]:
+            raise HTTPException(409, "The host can close or cancel the meeting.")
+        if target not in room["members"]:
+            raise HTTPException(404, "Participant unavailable.")
+        del room["members"][target]
+        if target != identity:
+            room["removed"] = [*room.get("removed", [])[-63:], target]
+        if room["final"]:
+            room["final"]["departures"].pop(target, None)
+            room["final"].get("trips", {}).pop(target, None)
+        update(conn, room, invalidate=True)
+    return {"removed": True}
 
 
 @app.get(V1 + "/rooms/{room_id}/itinerary")
@@ -556,22 +707,26 @@ def itinerary(room_id: str, request: Request):
         room, identity = authorized(conn, room_id, request)
         if not room["final"]:
             raise HTTPException(409, "Finalize the meeting first.")
-        return {k: v for k, v in room["final"].items() if k != "departures"} | {
-            "title": room["title"], "departure": room["final"]["departures"].get(identity)}
+        return private_itinerary(room["final"], identity) | {"title": room["title"]}
 
 
 def ics_escape(value):
     return value.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
 
 
-def calendar_body(room_id, title, venue, when):
+def calendar_body(room_id, title, venue, when, duration=60, occurrences=1, cancelled=False):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     start = datetime.fromisoformat(when).astimezone(timezone.utc)
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//MeetHalf//Meeting Passport//EN",
              "BEGIN:VEVENT", f"UID:{room_id}@meethalf.local", "DTSTAMP:"+stamp,
              "DTSTART:"+start.strftime("%Y%m%dT%H%M%SZ"),
-             "DTEND:"+(start+timedelta(hours=1)).strftime("%Y%m%dT%H%M%SZ"),
-             "SUMMARY:"+ics_escape(title), "LOCATION:"+ics_escape(venue), "END:VEVENT", "END:VCALENDAR"]
+             "DTEND:"+(start+timedelta(minutes=duration)).strftime("%Y%m%dT%H%M%SZ"),
+             "SUMMARY:"+ics_escape(title), "LOCATION:"+ics_escape(venue)]
+    if occurrences > 1:
+        lines.append(f"RRULE:FREQ=WEEKLY;COUNT={occurrences}")
+    if cancelled:
+        lines.extend(["STATUS:CANCELLED", "SEQUENCE:1"])
+    lines.extend(["END:VEVENT", "END:VCALENDAR"])
     folded = []
     for line in lines:
         while len(line.encode()) > 75:
@@ -585,7 +740,8 @@ def calendar_body(room_id, title, venue, when):
 @app.get(V1 + "/rooms/{room_id}/calendar")
 def calendar(room_id: str, request: Request):
     trip = itinerary(room_id, request)
-    return Response(calendar_body(room_id, trip["title"], trip["name"], trip["when"]),
+    return Response(calendar_body(room_id, trip["title"], trip["name"], trip["when"], trip.get("duration", 60),
+                                  trip.get("occurrences", 1), trip.get("cancelled", False)),
                     media_type="text/calendar", headers={"Content-Disposition": 'attachment; filename="meethalf.ics"'})
 
 

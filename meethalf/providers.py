@@ -2,6 +2,8 @@
 import json
 import os
 from math import isfinite
+from threading import Lock
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -10,15 +12,22 @@ from .algorithms import SPEED, centroid, haversine
 
 VALHALLA = os.getenv("VALHALLA_URL", "").rstrip("/")
 ORS_KEY = os.getenv("OPENROUTESERVICE_API_KEY", "")
-ORS_MATRIX = "https://api.heigit.org/openrouteservice/v2/matrix"
+ORS_BASE = "https://api.heigit.org/openrouteservice/v2"
+ORS_MATRIX = ORS_BASE + "/matrix"
 ORS_PROFILES = {"drive": "driving-car", "walk": "foot-walking", "cycle": "cycling-regular"}
-OVERPASS = os.getenv("OVERPASS_URL", "")
+OVERPASS = os.getenv("OVERPASS_URL", "https://overpass.private.coffee/api/interpreter" if os.getenv("VERCEL") == "1" else "")
 GEOCODER = os.getenv("GEOCODER_URL", "").rstrip("/")
-USER_AGENT = os.getenv("PROVIDER_USER_AGENT", "MeetHalf local development")
+GOOGLE_MAPS_KEY = os.getenv("GOOGLE_MAPS_BROWSER_KEY", "")
+WEATHER_URL = os.getenv("OPEN_METEO_URL", "").rstrip("/")
+WEATHER_KEY = os.getenv("OPEN_METEO_API_KEY", "")
+USER_AGENT = os.getenv("PROVIDER_USER_AGENT") or "MeetHalf (" + (
+    os.getenv("PUBLIC_ORIGIN") or os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or "local development") + ")"
 ROUTING_CLIENT_ID = os.getenv("ROUTING_CLIENT_ID", "meethalf-local-development")
 COSTING = {"walk": "pedestrian", "drive": "auto", "cycle": "bicycle"}
 CATEGORIES = {"cafe": "Café", "restaurant": "Restaurant", "park": "Park",
               "library": "Library", "marketplace": "Market", "arts_centre": "Arts centre"}
+_public_cache = {}
+_cache_lock = Lock()
 
 
 class ProviderError(Exception):
@@ -39,30 +48,53 @@ def fetch(url, data=None, content_type="application/json", authorization=None):
         raise ProviderError("The configured provider is temporarily unavailable.") from exc
 
 
-def discover(center):
+def cached_public(key, lifetime, fetch_value):
+    with _cache_lock:
+        cached = _public_cache.get(key)
+        if cached and cached[0] > monotonic():
+            return cached[1]
+    value = fetch_value()
+    with _cache_lock:
+        if len(_public_cache) >= 128:
+            del _public_cache[min(_public_cache, key=lambda item: _public_cache[item][0])]
+        _public_cache[key] = monotonic() + lifetime, value
+    return value
+
+
+def discover(center, radius, category=None):
     if not OVERPASS:
         return []
-    lat, lon = center
+    lat, lon = map(lambda coordinate: round(coordinate, 3), center)
+    tags = [key for key, label in CATEGORIES.items() if key != "park"
+            and (label == category if category else key in ("cafe", "restaurant"))]
+    query_parts = []
+    if tags:
+        query_parts.append(f'nwr(around:{radius},{lat},{lon})[amenity~"^({"|".join(tags)})$"][name];')
+    if category == "Park":
+        query_parts.append(f'nwr(around:{radius},{lat},{lon})[leisure=park][name];')
+    if not query_parts:
+        return []
     query = (
-        '[out:json][timeout:5];('
-        f'nwr(around:3500,{lat},{lon})[amenity~"^(cafe|restaurant|library|marketplace|arts_centre)$"][name];'
-        f'nwr(around:3500,{lat},{lon})[leisure=park][name];'
-        ');out center 80;'
+        '[out:json][timeout:5];(' + ''.join(query_parts) + ');out center 100;'
     )
-    payload = fetch(OVERPASS, urlencode({"data": query}).encode(), "application/x-www-form-urlencoded")
+    payload = cached_public(("overpass", OVERPASS, query), 1800, lambda:
+        fetch(OVERPASS, urlencode({"data": query}).encode(), "application/x-www-form-urlencoded"))
     venues, seen = [], set()
     for element in payload.get("elements", []):
-        tags = element["tags"]
+        tags = element.get("tags", {})
         point = element.get("center", element)
+        category = CATEGORIES.get(tags.get("amenity", tags.get("leisure")))
+        if not category or not tags.get("name") or "lat" not in point or "lon" not in point:
+            continue
         coordinates = (point["lat"], point["lon"])
         key = (tags["name"].casefold(), *(round(value, 4) for value in coordinates))
         if key in seen:
             continue
         seen.add(key)
         venues.append({"id": f"osm-{element['type']}-{element['id']}", "name": tags["name"],
-                       "point": coordinates, "category": CATEGORIES[tags.get("amenity", tags.get("leisure"))],
-                       "accessible": True if tags.get("wheelchair") == "yes" else None})
-    return sorted(venues, key=lambda venue: haversine(center, venue["point"]))[:16]
+                       "point": coordinates, "category": category,
+                       "accessible": {"yes": True, "no": False}.get(tags.get("wheelchair"))})
+    return venues
 
 
 def routing_status():
@@ -95,12 +127,23 @@ def openrouteservice_matrix(people, venues):
     return matrix
 
 
-def recommend_inputs(people, manual):
+def recommend_inputs(people, manual, category=None, accessible=False, discover_venues=True):
     center = centroid([p["point"] for p in people])
-    venues = list(manual) + discover(center)
+    radius = round(min(12000, max(3500, max(haversine(center, p["point"]) for p in people) * 350)))
+    venues = [v for v in manual if (not category or v["category"] == category)
+              and (not accessible or v["accessible"] is True)]
+    try:
+        found = discover(center, radius, category) if discover_venues else []
+    except ProviderError:
+        if not venues:
+            raise ProviderError("Nearby venue search is temporarily unavailable. Add a venue using the map.")
+        found = []
+    # Shortlist by the worst straight-line journey time before spending a road-matrix request.
+    found = [v for v in found if not accessible or v["accessible"] is True]
+    found.sort(key=lambda v: max(haversine(p["point"], v["point"])/SPEED[p["mode"]] for p in people))
+    venues += found[:16]
     if not venues:
-        venues = [{"id": "center", "name": "Geographic midpoint", "point": center,
-                   "category": "Custom point", "accessible": None}]
+        raise ProviderError("No meeting venues match. Try a different filter or add a venue using the map.")
     if ORS_KEY:
         return venues, openrouteservice_matrix(people, venues), "openrouteservice · © OpenStreetMap contributors · no live traffic"
     if not VALHALLA:
@@ -138,3 +181,84 @@ def geocode(query):
         return [{"name": item["properties"]["label"], "point": item["geometry"]["coordinates"][:2][::-1]}
                 for item in results.get("features", []) if item.get("geometry", {}).get("type") == "Point"]
     raise ProviderError("Address search is unconfigured. Place a map pin, enter coordinates, or use your location.")
+
+
+def reverse_geocode(point):
+    lat, lon = point
+    if GEOCODER:
+        url = GEOCODER + "/reverse?" + urlencode({"lat": lat, "lon": lon, "format": "jsonv2"})
+        return fetch(url).get("display_name")
+    if ORS_KEY:
+        url = "https://api.heigit.org/pelias/v1/reverse?" + urlencode({
+            "point.lat": lat, "point.lon": lon, "size": 1})
+        features = fetch(url, authorization=ORS_KEY).get("features", [])
+        return features[0].get("properties", {}).get("label") if features else None
+    raise ProviderError("Reverse address lookup is unconfigured.")
+
+
+def route(origin, venue, mode):
+    if not ORS_KEY:
+        distance = haversine(origin, venue)
+        return {"geometry": None, "minutes": distance*60/SPEED[mode],
+                "kilometers": distance, "source": "Straight-line estimate"}
+    points = [origin[::-1], venue[::-1]]
+    payload = json.dumps({"coordinates": points, "instructions": False}).encode()
+    response = fetch(f"{ORS_BASE}/directions/{ORS_PROFILES[mode]}/geojson", payload,
+                     authorization=ORS_KEY)
+    features = response.get("features", [])
+    feature = features[0] if features else {}
+    geometry = feature.get("geometry", {})
+    summary = feature.get("properties", {}).get("summary", {})
+    if geometry.get("type") != "LineString" or any(
+            type(summary.get(key)) not in (int, float) or not isfinite(summary[key]) or summary[key] < 0
+            for key in ("duration", "distance")):
+        raise ProviderError("No road route was returned for this journey.")
+    return {"geometry": geometry, "minutes": summary["duration"]/60,
+            "kilometers": summary["distance"]/1000,
+            "source": "openrouteservice · © OpenStreetMap contributors · no live traffic"}
+
+
+def time_rings(venue, mode):
+    if not ORS_KEY:
+        raise ProviderError("Time rings require openrouteservice.")
+
+    def request_rings():
+        payload = json.dumps({"locations": [venue[::-1]], "location_type": "destination",
+                              "range": [600, 1200, 1800], "range_type": "time"}).encode()
+        response = fetch(f"{ORS_BASE}/isochrones/{ORS_PROFILES[mode]}", payload, authorization=ORS_KEY)
+        features = [{"type": "Feature", "geometry": item["geometry"],
+                     "properties": {"minutes": item["properties"]["value"] // 60}}
+                    for item in response.get("features", [])
+                    if item.get("geometry", {}).get("type") in ("Polygon", "MultiPolygon")
+                    and item.get("properties", {}).get("value") in (600, 1200, 1800)]
+        if not features:
+            raise ProviderError("No travel-time rings were returned for this venue.")
+        return {"type": "FeatureCollection", "features": features}
+
+    return cached_public(("rings", tuple(venue), mode), 1800, request_rings)
+
+
+def venue_forecast(point, when):
+    lat, lon = (round(value, 2) for value in point)
+    # Open-Meteo hourly data are returned in UTC. Use the hour containing the meeting.
+    hour = when.strftime("%Y-%m-%dT%H:00")
+
+    def request_weather():
+        query = {"latitude": lat, "longitude": lon, "timezone": "UTC",
+                 "start_hour": hour, "end_hour": hour,
+                 "hourly": "temperature_2m,precipitation_probability"}
+        if WEATHER_KEY:
+            query["apikey"] = WEATHER_KEY
+        response = fetch(WEATHER_URL + "/v1/forecast?" + urlencode(query))
+        data = response.get("hourly", {})
+        if not data or hour not in data.get("time", []):
+            return None
+        index = data["time"].index(hour)
+        try:
+            temperature = data["temperature_2m"][index]
+            rain = data["precipitation_probability"][index]
+        except (KeyError, IndexError, TypeError):
+            raise ProviderError("The weather provider returned incomplete data.") from None
+        return {"temperatureC": temperature, "precipitationPercent": rain, "source": "Open-Meteo"}
+
+    return cached_public(("weather", lat, lon, hour), 900, request_weather)

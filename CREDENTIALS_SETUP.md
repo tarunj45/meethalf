@@ -2,9 +2,17 @@
 
 Use local environment variables or the deployment secret manager. Dotenv loading is opt-in with `--env-file .env` when running `uvicorn[standard]`. Copy `.env.example` before adding credentials. Never place credentials in source control.
 
-## Google
+## Google sign-in
 
 Create a Google Cloud project, configure the OAuth consent screen, and create a Web application OAuth client. For local Compose authorize redirect URI `http://localhost:8000/api/v1/auth/google/callback`. For the non-Docker loopback example use `http://127.0.0.1:8000/api/v1/auth/google/callback`. For production, set `PUBLIC_ORIGIN` to the HTTPS origin and authorize the exact same callback path. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. The flow requests OpenID, email and profile only. The initial implementation permits Google-authoritative addresses and established provider links. Use email OTP for other addresses.
+
+## Google Maps and personal directions
+
+1. Use a Google Cloud project with a billing account. Enable Maps JavaScript API and Routes API.
+2. Create a browser API key. Restrict websites to the production app, such as `https://meethalf-woad.vercel.app/*`, and restrict the key to Maps JavaScript API and Routes API. Use a separate development key for localhost.
+3. Save the browser key as `GOOGLE_MAPS_BROWSER_KEY` in Vercel Production and redeploy. The browser receives this key, so the website and API restrictions must be set in Google Cloud.
+
+Google Maps displays the room’s own venue and origin pins. A participant requests personal directions explicitly. Google receives that participant’s starting point and the destination, and the route stays in that tab. Group ranking uses OpenStreetMap venue data and the app’s configured routing provider. [Maps JavaScript API usage and billing](https://developers.google.com/maps/documentation/javascript/usage-and-billing) · [Routes API quick reference](https://developers.google.com/maps/documentation/routes/quick-reference)
 
 ## Email
 
@@ -14,4 +22,6 @@ Use a dedicated Gmail sender with 2-Step Verification and an App Password where 
 
 Set `DATABASE_URL` to a PostgreSQL DSN with TLS if required by the database host. Enable PostGIS and test the startup migration with temporary credentials before switching production traffic. SQLite is adequate for local work. Redis is an optional Compose service reserved for future caching.
 
-Set `VALHALLA_URL` to your Valhalla deployment. Set `OVERPASS_URL` to a licensed instance’s interpreter endpoint and `GEOCODER_URL` to a supported Nominatim-compatible lookup service. Use a provider-specific identifying contact and respect its request policy. The app sends precise origins only to the configured route provider; the venue provider receives the search region. Use self-hosted routing when participant locations must stay within your infrastructure.
+Set `OPENROUTESERVICE_API_KEY` for road travel times, route lines, time rings, and address lookups. Set `VALHALLA_URL` to your Valhalla deployment for group road-time ranking. Vercel uses the public Private.coffee Overpass interpreter with a shared discovery quota by default. Set `OVERPASS_URL` to use your own interpreter or an empty value to disable it. Set `GEOCODER_URL` to use a supported Nominatim-compatible lookup service. Use `PROVIDER_USER_AGENT` with an identifying contact and follow the provider’s usage policy. Overpass receives the rounded search center. [Public Overpass instances and usage policies](https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances)
+
+Set `OPEN_METEO_URL` to an Open-Meteo-compatible service origin for venue forecasts. Use `https://api.open-meteo.com` for eligible non-commercial deployments or a licensed service with `OPEN_METEO_API_KEY`. Forecast queries send the venue area and meeting hour. [Open-Meteo API documentation](https://open-meteo.com/en/docs)
