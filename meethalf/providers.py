@@ -1,7 +1,7 @@
 """Optional venue and travel providers. Network I/O occurs outside room transactions."""
 import json
 import os
-from math import isfinite
+from math import cos, isfinite, radians
 from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError, URLError
@@ -15,7 +15,9 @@ ORS_KEY = os.getenv("OPENROUTESERVICE_API_KEY", "")
 ORS_BASE = "https://api.heigit.org/openrouteservice/v2"
 ORS_MATRIX = ORS_BASE + "/matrix"
 ORS_PROFILES = {"drive": "driving-car", "walk": "foot-walking", "cycle": "cycling-regular"}
-OVERPASS = os.getenv("OVERPASS_URL", "https://overpass.private.coffee/api/interpreter" if os.getenv("VERCEL") == "1" else "")
+PUBLIC_OVERPASS = "https://overpass.private.coffee/api/interpreter"
+REGIONAL_OVERPASS = "https://ovp.dresel.systems"
+OVERPASS = os.getenv("OVERPASS_URL", "regional" if os.getenv("VERCEL") == "1" else "")
 GEOCODER = os.getenv("GEOCODER_URL", "").rstrip("/")
 GOOGLE_MAPS_KEY = os.getenv("GOOGLE_MAPS_BROWSER_KEY", "")
 WEATHER_URL = os.getenv("OPEN_METEO_URL", "").rstrip("/")
@@ -61,32 +63,68 @@ def cached_public(key, lifetime, fetch_value):
     return value
 
 
+def overpass_endpoints(lat, lon):
+    if OVERPASS != "regional":
+        return [OVERPASS]
+    if lon < -30:
+        region = "-na" if lat >= 8 else "-sa"
+    elif -28 <= lon <= 45 and lat >= 35:
+        region = ""
+    elif -26 <= lon <= 54 and lat < 35:
+        region = "-af"
+    elif lon >= 110 and lat < -10:
+        region = "-oc"
+    else:
+        region = "-as"
+    return [f"{REGIONAL_OVERPASS}/api{region}/interpreter", PUBLIC_OVERPASS]
+
+
 def discover(center, radius, category=None):
     if not OVERPASS:
         return []
-    lat, lon = map(lambda coordinate: round(coordinate, 3), center)
-    tags = [key for key, label in CATEGORIES.items() if key != "park"
-            and (label == category if category else key in ("cafe", "restaurant"))]
-    query_parts = []
-    if tags:
-        query_parts.append(f'nwr(around:{radius},{lat},{lon})[amenity~"^({"|".join(tags)})$"][name];')
-    if category == "Park":
-        query_parts.append(f'nwr(around:{radius},{lat},{lon})[leisure=park][name];')
-    if not query_parts:
+    lat, lon = (round(coordinate, 2) for coordinate in center)
+    # Use indexed bounding boxes and keep the exact group center out of provider requests.
+    delta_lat = (radius + 800) / 111320
+    delta_lon = min(180, delta_lat / max(0.001, cos(radians(lat))))
+    south, north = max(-90, lat - delta_lat), min(90, lat + delta_lat)
+    west, east = lon - delta_lon, lon + delta_lon
+    if delta_lon >= 180:
+        intervals = [(-180, 180)]
+    elif west < -180:
+        intervals = [(-180, east), (west + 360, 180)]
+    elif east > 180:
+        intervals = [(west, 180), (-180, east - 360)]
+    else:
+        intervals = [(west, east)]
+    tags = [("leisure" if key == "park" else "amenity", key) for key, label in CATEGORIES.items()
+            if (label == category if category else key in ("cafe", "restaurant"))]
+    if not tags:
         return []
-    query = (
-        '[out:json][timeout:5];(' + ''.join(query_parts) + ');out center 100;'
-    )
-    payload = cached_public(("overpass", OVERPASS, query), 1800, lambda:
-        fetch(OVERPASS, urlencode({"data": query}).encode(), "application/x-www-form-urlencoded"))
+    filters = "".join(f'nwr["{kind}"="{value}"]["name"]({south:.4f},{left:.4f},{north:.4f},{right:.4f});'
+                      for left, right in intervals for kind, value in tags)
+    query = f"[out:json][timeout:4];({filters});out center 100;"
+
+    def search():
+        for endpoint in overpass_endpoints(lat, lon):
+            try:
+                payload = fetch(endpoint, urlencode({"data": query}).encode(), "application/x-www-form-urlencoded")
+                if isinstance(payload, dict) and isinstance(payload.get("elements"), list) and not payload.get("remark"):
+                    return payload["elements"]
+            except ProviderError:
+                continue
+        raise ProviderError("No venue provider responded.")
+
+    elements = cached_public(("overpass", OVERPASS, query), 1800, search)
     venues, seen = [], set()
-    for element in payload.get("elements", []):
+    for element in elements:
         tags = element.get("tags", {})
         point = element.get("center", element)
         category = CATEGORIES.get(tags.get("amenity", tags.get("leisure")))
         if not category or not tags.get("name") or "lat" not in point or "lon" not in point:
             continue
         coordinates = (point["lat"], point["lon"])
+        if haversine(center, coordinates) > radius/1000:
+            continue
         key = (tags["name"].casefold(), *(round(value, 4) for value in coordinates))
         if key in seen:
             continue

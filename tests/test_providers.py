@@ -46,6 +46,18 @@ class OpenrouteServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(providers.ProviderError, "No meeting venues"):
             providers.recommend_inputs(people, [], discover_venues=False)
 
+    def test_regional_venue_search_uses_a_bounding_box_and_falls_back(self):
+        reply = {"elements":[{"type":"node","id":5,"lat":26.905,"lon":75.801,
+                              "tags":{"name":"Coffee house","amenity":"cafe","wheelchair":"yes"}}]}
+        with patch.object(providers,"OVERPASS","regional"), patch.object(providers,"_public_cache",{}), patch.object(
+                providers,"fetch",side_effect=[providers.ProviderError("Unavailable"),reply]) as fetch:
+            result = providers.discover((26.9041,75.8042),3500,"Café")
+        self.assertEqual(result,[{"id":"osm-node-5","name":"Coffee house","category":"Café",
+                                  "point":(26.905,75.801),"accessible":True}])
+        self.assertIn("/api-as/",fetch.call_args_list[0].args[0])
+        self.assertEqual(fetch.call_args_list[1].args[0],providers.PUBLIC_OVERPASS)
+        self.assertNotIn(b"26.9041",fetch.call_args_list[0].args[1])
+
     def test_route_uses_geojson_and_converts_provider_units(self):
         geometry = {"type":"LineString","coordinates":[[75,26],[76,27]]}
         reply = {"features":[{"geometry":geometry,"properties":{"summary":{"distance":1500,"duration":540}}}]}
