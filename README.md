@@ -2,6 +2,8 @@
 
 **Different places. One perfect meeting.**
 
+[Open MeetHalf](https://meethalf-woad.vercel.app/) to create a meeting or paste an invitation. Guests can return to multiple meetings from the same browser, share availability, and download their finalized calendar event. The **Demo** button opens a separate scenario with sample data.
+
 MeetHalf lets a group share private starting points, compare meeting venues, vote together, and export a finalized calendar event. The FairMeet engine scores the longest journey, total travel time, and the gap between trips. The live room has a MapLibre street map with zoom, compass, and pin placement. The separate Algorithm Lab uses a reproducible three-city routing fixture.
 
 ![MeetHalf landing page](docs/screenshots/landing-1440.png)
@@ -18,7 +20,7 @@ npm run build:map
 .\.venv\Scripts\python.exe -m uvicorn meethalf.app:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-On macOS or Linux, replace `.\.venv\Scripts\python.exe` with `.venv/bin/python`. Open [localhost:8000](http://127.0.0.1:8000). Initial migrations run at startup and the default SQLite database persists in the working directory. To try real collaboration, open the invitation in a second browser profile or private window. The resulting guest session belongs to one room.
+On macOS or Linux, replace `.\.venv\Scripts\python.exe` with `.venv/bin/python`. Open [localhost:8000](http://127.0.0.1:8000). Initial migrations run at startup and the default SQLite database persists in the working directory. To try real collaboration, open the invitation in a second browser profile or private window. Each invitation grants access to that room. The same guest browser session can keep multiple meetings.
 
 For PostgreSQL/PostGIS and local email, run `docker compose up --build`. Use [localhost:8000](http://localhost:8000) and [Mailpit on port 8025](http://localhost:8025). Stop with `docker compose down`. For a disposable test database, set `DATABASE_URL` to a new SQLite filename or start Compose with a separate project name. Compose intentionally binds the service to the local computer.
 
@@ -34,7 +36,7 @@ For PostgreSQL/PostGIS and local email, run `docker compose up --build`. Use [lo
 
 FastAPI serves the web client, API, and WebSockets on one origin, including the single-project Vercel setup. SQLite and PostgreSQL share the room transaction contract. Each member refetches their own projection when the room version changes. See [Vercel deployment](DEPLOYMENT.md), [architecture](ARCHITECTURE.md), [schema](DATABASE_SCHEMA.md), [algorithms](ALGORITHMS.md), and [API contracts](API_CONTRACTS.md).
 
-Guest collaboration works without a key. Configure Valhalla for real road-based estimates, Overpass for venue discovery, and supported geocoding for address search. Unconfigured rooms label straight-line travel estimates. The demo labels synthetic values. See [credential setup](CREDENTIALS_SETUP.md) and [deployment](DEPLOYMENT.md). OpenStreetMap-backed providers use [OpenStreetMap data and attribution](https://www.openstreetmap.org/copyright).
+Guest collaboration works without a key. Configure HeiGIT openrouteservice for road travel times and address search, or Valhalla for routing. Overpass can provide venue discovery. Unconfigured rooms label straight-line travel estimates. The demo labels synthetic values. See [credential setup](CREDENTIALS_SETUP.md) and [deployment](DEPLOYMENT.md). OpenStreetMap-backed providers use [OpenStreetMap data and attribution](https://www.openstreetmap.org/copyright).
 
 ## Verify
 
